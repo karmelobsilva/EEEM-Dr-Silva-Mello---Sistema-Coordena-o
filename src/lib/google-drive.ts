@@ -16,13 +16,45 @@ import { turmaToFolderName } from './normalizers';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 
-export const ROOT_FOLDER_NAME = 'EEEM_Dr_Silva_Mello_Sistema';
 export const CONFIG_FILE_NAME = 'config_sistema.json';
 export const STUDENTS_FILE_NAME = 'base_estudantes.json';
 export const OCCURRENCES_FILE_NAME = 'base_ocorrencias.json';
 export const AUDIT_LOG_FILE_NAME = 'log_auditoria_alertas.json';
 export const RESERVATIONS_FILE_NAME = 'reservas_espacos.json';
 export const CAROMETRO_FOLDER_NAME = 'Carometro_Fotos';
+
+export const DRIVE_ROOT_ACCESS_DENIED_MESSAGE =
+  'Acesso pendente: solicite à Coordenação o compartilhamento da pasta central do sistema no Google Drive para o seu e-mail.';
+
+export class DriveRootAccessError extends Error {
+  constructor(message = DRIVE_ROOT_ACCESS_DENIED_MESSAGE) {
+    super(message);
+    this.name = 'DriveRootAccessError';
+  }
+}
+
+export class DriveRootNotConfiguredError extends Error {
+  constructor() {
+    super(
+      'Pasta central do Google Drive não configurada. Defina NEXT_PUBLIC_GOOGLE_DRIVE_ROOT_FOLDER_ID (ou GOOGLE_DRIVE_ROOT_FOLDER_ID) nas variáveis de ambiente.'
+    );
+    this.name = 'DriveRootNotConfiguredError';
+  }
+}
+
+export function getCentralizedRootFolderId(): string {
+  const rootId = (
+    import.meta.env.NEXT_PUBLIC_GOOGLE_DRIVE_ROOT_FOLDER_ID ||
+    import.meta.env.VITE_GOOGLE_DRIVE_ROOT_FOLDER_ID ||
+    import.meta.env.VITE_GOOGLE_DRIVE_ROOT_FOLDER_ID_FALLBACK ||
+    ''
+  ).trim();
+
+  if (!rootId) {
+    throw new DriveRootNotConfiguredError();
+  }
+  return rootId;
+}
 
 export const DEFAULT_SPACES: SpaceResource[] = [
   {
@@ -101,24 +133,83 @@ async function driveFetch(
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    if (
+      res.status === 403 &&
+      (errText.includes('rateLimitExceeded') || errText.includes('userRateLimitExceeded')) &&
+      attempt < 3
+    ) {
+      await sleep(900 * Math.pow(2, attempt));
+      return driveFetch(url, accessToken, init, attempt + 1);
+    }
+    if (
+      res.status === 403 &&
+      (errText.includes('insufficientFilePermissions') ||
+        errText.includes('insufficientPermissions') ||
+        errText.includes('cannotAddChildren') ||
+        errText.includes('forbidden'))
+    ) {
+      throw new DriveRootAccessError();
+    }
     throw new Error(`Erro Google Drive (${res.status}): ${errText || res.statusText}`);
   }
   return res;
 }
 
+export async function verifyRootFolderAccess(
+  accessToken: string,
+  rootFolderId: string
+): Promise<void> {
+  const params = new URLSearchParams({
+    fields: 'id,name,mimeType,trashed',
+    supportsAllDrives: 'true',
+  });
+  const res = await fetch(
+    `${DRIVE_API}/files/${encodeURIComponent(rootFolderId)}?${params.toString()}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (res.status === 401) {
+    throw new Error('AUTH_EXPIRED');
+  }
+  if (res.status === 403 || res.status === 404) {
+    throw new DriveRootAccessError();
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Erro Google Drive (${res.status}): ${errText || res.statusText}`);
+  }
+
+  const meta = (await res.json()) as {
+    id?: string;
+    mimeType?: string;
+    trashed?: boolean;
+  };
+  if (!meta.id || meta.trashed) {
+    throw new DriveRootAccessError();
+  }
+  if (meta.mimeType !== 'application/vnd.google-apps.folder') {
+    throw new Error(
+      'O ID configurado em NEXT_PUBLIC_GOOGLE_DRIVE_ROOT_FOLDER_ID não pertence a uma pasta do Google Drive.'
+    );
+  }
+}
+
 export async function findItemByName(
   accessToken: string,
   name: string,
-  parentId?: string,
+  parentId: string,
   mimeType?: string
 ): Promise<{ id: string; name: string } | null> {
-  const clauses = [
-    `name = '${escapeQueryValue(name)}'`,
-    'trashed = false',
-  ];
-  if (parentId) {
-    clauses.push(`'${escapeQueryValue(parentId)}' in parents`);
+  if (!parentId) {
+    throw new DriveRootNotConfiguredError();
   }
+  const clauses = [
+    `'${escapeQueryValue(parentId)}' in parents`,
+    'trashed = false',
+    `name = '${escapeQueryValue(name)}'`,
+  ];
   if (mimeType) {
     clauses.push(`mimeType = '${escapeQueryValue(mimeType)}'`);
   }
@@ -139,25 +230,30 @@ export async function findItemByName(
 export async function ensureFolder(
   accessToken: string,
   name: string,
-  parentId?: string
+  parentId: string
 ): Promise<string> {
+  if (!parentId) {
+    throw new DriveRootNotConfiguredError();
+  }
   const folderMime = 'application/vnd.google-apps.folder';
   const existing = await findItemByName(accessToken, name, parentId, folderMime);
   if (existing) return existing.id;
 
-  const metadata: Record<string, unknown> = {
+  const metadata = {
     name,
     mimeType: folderMime,
+    parents: [parentId],
   };
-  if (parentId) {
-    metadata.parents = [parentId];
-  }
 
-  const res = await driveFetch(`${DRIVE_API}/files?supportsAllDrives=true`, accessToken, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(metadata),
-  });
+  const res = await driveFetch(
+    `${DRIVE_API}/files?supportsAllDrives=true&fields=id`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(metadata),
+    }
+  );
   const created = (await res.json()) as { id: string };
   return created.id;
 }
@@ -246,8 +342,11 @@ export async function listSubfolders(
   accessToken: string,
   parentId: string
 ): Promise<Array<{ id: string; name: string }>> {
+  if (!parentId) {
+    throw new DriveRootNotConfiguredError();
+  }
   const params = new URLSearchParams({
-    q: `'${escapeQueryValue(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+    q: `'${escapeQueryValue(parentId)}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'`,
     fields: 'files(id, name)',
     pageSize: '200',
     supportsAllDrives: 'true',
@@ -451,7 +550,8 @@ export async function bootstrapDriveWorkspace(
   userEmail: string,
   userFallbackName?: string
 ): Promise<{ context: DriveWorkspaceContext; config: SystemConfig }> {
-  const rootFolderId = await ensureFolder(accessToken, ROOT_FOLDER_NAME);
+  const rootFolderId = getCentralizedRootFolderId();
+  await verifyRootFolderAccess(accessToken, rootFolderId);
 
   const normalizedUserEmail = userEmail.trim().toLowerCase();
   const initialAdmins = Array.from(
@@ -474,12 +574,27 @@ export async function bootstrapDriveWorkspace(
     updatedAt: new Date().toISOString(),
   };
 
-  const { fileId: configFileId, data: loadedConfig } = await ensureJsonFile<SystemConfig>(
-    accessToken,
-    CONFIG_FILE_NAME,
-    rootFolderId,
-    defaultConfig
-  );
+  let configFileId: string;
+  let loadedConfig: SystemConfig;
+  try {
+    const ensured = await ensureJsonFile<SystemConfig>(
+      accessToken,
+      CONFIG_FILE_NAME,
+      rootFolderId,
+      defaultConfig
+    );
+    configFileId = ensured.fileId;
+    loadedConfig = ensured.data;
+  } catch (err) {
+    if (
+      err instanceof DriveRootAccessError ||
+      (err instanceof Error &&
+        (err.message.includes('(403)') || err.message.includes('(404)')))
+    ) {
+      throw new DriveRootAccessError();
+    }
+    throw err;
+  }
 
   const normalizedUsers = Array.isArray(loadedConfig.users)
     ? loadedConfig.users.map((u) => ({

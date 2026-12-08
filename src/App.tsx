@@ -23,6 +23,9 @@ import {
 import {
   bootstrapDriveWorkspace,
   DEFAULT_SPACES,
+  DRIVE_ROOT_ACCESS_DENIED_MESSAGE,
+  DriveRootAccessError,
+  DriveRootNotConfiguredError,
   ensureCarometroFolder,
   ensureTurmaFolder,
   getUserDisplayName,
@@ -81,6 +84,10 @@ export default function App() {
 
   const [dossierStudent, setDossierStudent] = useState<Student | null>(null);
   const [isSyncingDoc, setIsSyncingDoc] = useState<boolean>(false);
+  const [workspaceError, setWorkspaceError] = useState<{
+    isAccessDenied: boolean;
+    message: string;
+  } | null>(null);
 
   const showToast = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ type, message });
@@ -91,6 +98,10 @@ export default function App() {
 
   const handleApiError = useCallback(
     (err: unknown) => {
+      if (err instanceof DriveRootAccessError) {
+        showToast('error', DRIVE_ROOT_ACCESS_DENIED_MESSAGE);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Erro inesperado.';
       if (msg === 'AUTH_EXPIRED') {
         setNeedsAuth(true);
@@ -130,6 +141,7 @@ export default function App() {
     async (authSession: AuthSession) => {
       setIsSyncing(true);
       setAuthError(null);
+      setWorkspaceError(null);
       try {
         const { context, config: loadedConfig } = await bootstrapDriveWorkspace(
           authSession.accessToken,
@@ -155,7 +167,29 @@ export default function App() {
         ]);
         setReservations(loadedReservations);
       } catch (err) {
-        handleApiError(err);
+        if (err instanceof DriveRootAccessError) {
+          setWorkspaceError({
+            isAccessDenied: true,
+            message: DRIVE_ROOT_ACCESS_DENIED_MESSAGE,
+          });
+          return;
+        }
+        if (err instanceof DriveRootNotConfiguredError) {
+          setWorkspaceError({
+            isAccessDenied: false,
+            message: err.message,
+          });
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Erro inesperado.';
+        if (msg === 'AUTH_EXPIRED') {
+          handleApiError(err);
+          return;
+        }
+        setWorkspaceError({
+          isAccessDenied: false,
+          message: msg,
+        });
       } finally {
         setIsSyncing(false);
       }
@@ -211,6 +245,7 @@ export default function App() {
     setSession(null);
     setDriveCtx(null);
     setConfig(null);
+    setWorkspaceError(null);
     setReservations([]);
     setShiftBundles({});
     setDossierStudent(null);
@@ -1143,6 +1178,58 @@ export default function App() {
     );
   }
 
+  if (workspaceError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] p-6 text-center">
+        <div className="max-w-lg rounded-xl border border-[#E2E8F0] bg-white p-8 shadow-sm">
+          <div className="flex items-center justify-center gap-3">
+            <img
+              src="/images/logo-silva-mello.png"
+              alt="Brasão EEEM Dr. Silva Mello"
+              className="h-16 w-16 object-contain"
+            />
+            <img
+              src="/images/logo-escola-do-futuro.png"
+              alt="Selo Programa Escola do Futuro"
+              className="h-14 w-14 object-contain"
+            />
+          </div>
+          <h1 className="mt-4 font-display text-xl font-bold text-[#1C2F57]">
+            {workspaceError.isAccessDenied
+              ? 'Compartilhamento Necessário no Google Drive'
+              : 'Não foi possível conectar à pasta central'}
+          </h1>
+          <div
+            role="alert"
+            className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium leading-relaxed text-[#92400E]"
+          >
+            {workspaceError.message}
+          </div>
+          <p className="mt-3 text-xs text-[#475569]">
+            Conta autenticada: <strong className="text-[#0F172A]">{session.email}</strong>
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => initializeWorkspace(session)}
+              disabled={isSyncing}
+              className="rounded-lg bg-[#1C2F57] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-60"
+            >
+              {isSyncing ? 'Verificando acesso...' : 'Tentar novamente'}
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-5 py-2.5 text-xs font-semibold text-[#475569] hover:bg-slate-50"
+            >
+              Sair e trocar de conta
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!config || !driveCtx) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] p-6 text-center">
@@ -1159,10 +1246,10 @@ export default function App() {
           />
         </div>
         <h1 className="mt-4 font-display text-lg font-bold text-[#1C2F57]">
-          Conectando ao Google Drive Institucional...
+          Conectando à Pasta Central do Google Drive...
         </h1>
         <p className="mt-1 text-sm text-[#475569]">
-          Verificando estrutura em /EEEM_Dr_Silva_Mello_Sistema/
+          Verificando acesso à pasta compartilhada institucional
         </p>
       </div>
     );

@@ -113,6 +113,12 @@ async function verifyOrCreateStudentDoc(
   student: Student,
   turmaFolderId: string
 ): Promise<{ docId: string; docUrl: string }> {
+  if (!turmaFolderId) {
+    throw new Error('Pasta da turma no Google Drive não localizada.');
+  }
+
+  const expectedDocName = `Ficha Disciplinar - ${student.nome_completo} (${student.turma})`;
+
   if (student.google_doc_id) {
     try {
       const checkRes = await docsFetch(
@@ -135,8 +141,36 @@ async function verifyOrCreateStudentDoc(
         };
       }
     } catch {
-      // Se não encontrado ou removido, cria novo documento abaixo
+      // Se não encontrado ou removido, verifica por nome na pasta da turma abaixo
     }
+  }
+
+  // Verifica se já existe um Google Doc com o mesmo nome na pasta compartilhada da turma
+  try {
+    const escapedParent = turmaFolderId.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const escapedName = expectedDocName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const searchParams = new URLSearchParams({
+      q: `'${escapedParent}' in parents and trashed = false and name = '${escapedName}' and mimeType = 'application/vnd.google-apps.document'`,
+      fields: 'files(id,webViewLink)',
+      pageSize: '1',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    const searchRes = await docsFetch(`${DRIVE_API}?${searchParams.toString()}`, accessToken);
+    const searchData = (await searchRes.json()) as {
+      files?: Array<{ id: string; webViewLink?: string }>;
+    };
+    const foundDoc = searchData.files?.[0];
+    if (foundDoc?.id) {
+      return {
+        docId: foundDoc.id,
+        docUrl:
+          foundDoc.webViewLink ||
+          `https://docs.google.com/document/d/${foundDoc.id}/edit`,
+      };
+    }
+  } catch {
+    // Segue para criação caso a listagem falhe por erro transitório
   }
 
   const createRes = await docsFetch(
@@ -146,7 +180,7 @@ async function verifyOrCreateStudentDoc(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: `Ficha Disciplinar - ${student.nome_completo} (${student.turma})`,
+        name: expectedDocName,
         mimeType: 'application/vnd.google-apps.document',
         parents: [turmaFolderId],
       }),
