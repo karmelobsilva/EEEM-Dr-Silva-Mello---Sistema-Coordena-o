@@ -1,0 +1,1405 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActiveModule,
+  AlertResetLog,
+  AuthSession,
+  CalendarEvent,
+  DEFAULT_USER_PERMISSIONS,
+  DriveWorkspaceContext,
+  FULL_ADMIN_PERMISSIONS,
+  Occurrence,
+  SpaceReservation,
+  Student,
+  SystemConfig,
+  Turno,
+  UserPermissions,
+  UserRole,
+} from './types/school';
+import {
+  googleSignIn,
+  initAuth,
+  logout,
+} from './lib/auth';
+import {
+  bootstrapDriveWorkspace,
+  DEFAULT_SPACES,
+  ensureCarometroFolder,
+  ensureTurmaFolder,
+  getUserDisplayName,
+  loadSpaceReservations,
+  loadYearShiftData,
+  saveAuditLogsJson,
+  saveOccurrencesJson,
+  saveSpaceReservations,
+  saveStudentsJson,
+  saveSystemConfig,
+  trashFolder,
+  uploadImageToDrive,
+} from './lib/google-drive';
+import { syncStudentGoogleDoc } from './lib/google-docs';
+import { generateUuid } from './lib/normalizers';
+import { LoginScreen } from './components/LoginScreen';
+import { AppShell } from './components/AppShell';
+import { HubHome } from './components/HubHome';
+import { OccurrencesModule } from './components/OccurrencesModule';
+import { AlertsCenterModule } from './components/AlertsCenterModule';
+import { CarometroModule } from './components/CarometroModule';
+import { StatisticsModule } from './components/StatisticsModule';
+import { RegimentoModule } from './components/RegimentoModule';
+import { CalendarModule } from './components/CalendarModule';
+import { SpacesBookingModule } from './components/SpacesBookingModule';
+import { LockersModule } from './components/LockersModule';
+import { StudentsManagerModule } from './components/StudentsManagerModule';
+import { AdminPanelModule } from './components/AdminPanelModule';
+import { StudentDossierModal } from './components/StudentDossierModal';
+
+interface ShiftDataBundle {
+  students: Student[];
+  occurrences: Occurrence[];
+  auditLogs: AlertResetLog[];
+}
+
+export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [needsAuth, setNeedsAuth] = useState<boolean>(true);
+  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [driveCtx, setDriveCtx] = useState<DriveWorkspaceContext | null>(null);
+  const [config, setConfig] = useState<SystemConfig | null>(null);
+  const [reservations, setReservations] = useState<SpaceReservation[]>([]);
+  const [anoLetivo, setAnoLetivo] = useState<string>('2026');
+  const [turno, setTurno] = useState<Turno>('Matutino');
+  const [activeModule, setActiveModule] = useState<ActiveModule>('hub');
+
+  const [shiftBundles, setShiftBundles] = useState<Record<string, ShiftDataBundle>>({});
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isLoadingAmbos, setIsLoadingAmbos] = useState<boolean>(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
+  );
+
+  const [dossierStudent, setDossierStudent] = useState<Student | null>(null);
+  const [isSyncingDoc, setIsSyncingDoc] = useState<boolean>(false);
+
+  const showToast = useCallback((type: 'success' | 'error', message: string) => {
+    setToast({ type, message });
+    setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+    }, 5000);
+  }, []);
+
+  const handleApiError = useCallback(
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : 'Erro inesperado.';
+      if (msg === 'AUTH_EXPIRED') {
+        setNeedsAuth(true);
+        setSession(null);
+        setAuthError(
+          'Sua sessão do Google Workspace expirou. Entre novamente para continuar.'
+        );
+        return;
+      }
+      showToast('error', msg);
+    },
+    [showToast]
+  );
+
+  const loadShiftIntoState = useCallback(
+    async (
+      accessToken: string,
+      ctx: DriveWorkspaceContext,
+      year: string,
+      targetTurno: Turno
+    ) => {
+      const data = await loadYearShiftData(accessToken, ctx, year, targetTurno);
+      const key = `${year}_${targetTurno}`;
+      setShiftBundles((prev) => ({
+        ...prev,
+        [key]: {
+          students: data.students,
+          occurrences: data.occurrences,
+          auditLogs: data.auditLogs,
+        },
+      }));
+    },
+    []
+  );
+
+  const initializeWorkspace = useCallback(
+    async (authSession: AuthSession) => {
+      setIsSyncing(true);
+      setAuthError(null);
+      try {
+        const { context, config: loadedConfig } = await bootstrapDriveWorkspace(
+          authSession.accessToken,
+          authSession.email,
+          authSession.displayName
+        );
+        setDriveCtx(context);
+        setConfig(loadedConfig);
+
+        const preferredYear = loadedConfig.years.includes('2026')
+          ? '2026'
+          : loadedConfig.years[loadedConfig.years.length - 1] || '2026';
+        setAnoLetivo(preferredYear);
+
+        const [, loadedReservations] = await Promise.all([
+          loadShiftIntoState(
+            authSession.accessToken,
+            context,
+            preferredYear,
+            'Matutino'
+          ),
+          loadSpaceReservations(authSession.accessToken, context),
+        ]);
+        setReservations(loadedReservations);
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [loadShiftIntoState, handleApiError]
+  );
+
+  useEffect(() => {
+    const unsub = initAuth(
+      (user, token) => {
+        const nextSession: AuthSession = {
+          email: (user.email || '').toLowerCase(),
+          displayName: user.displayName || user.email || 'Equipe Escolar',
+          photoURL: user.photoURL || undefined,
+          accessToken: token,
+        };
+        setSession(nextSession);
+        setNeedsAuth(false);
+      },
+      () => {
+        setNeedsAuth(true);
+        setSession(null);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const handleLogin = async () => {
+    setIsLoggingIn(true);
+    setAuthError(null);
+    try {
+      const { user, accessToken } = await googleSignIn();
+      const nextSession: AuthSession = {
+        email: (user.email || '').toLowerCase(),
+        displayName: user.displayName || user.email || 'Equipe Escolar',
+        photoURL: user.photoURL || undefined,
+        accessToken,
+      };
+      setSession(nextSession);
+      setNeedsAuth(false);
+      await initializeWorkspace(nextSession);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Falha ao autenticar no Google.';
+      setAuthError(msg);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    setSession(null);
+    setDriveCtx(null);
+    setConfig(null);
+    setReservations([]);
+    setShiftBundles({});
+    setDossierStudent(null);
+    setNeedsAuth(true);
+    setActiveModule('hub');
+  };
+
+  // RBAC: resolve papel, permissões e Nome de Exibição do usuário logado
+  const { userRole, permissions, isAuthorized } = useMemo(() => {
+    if (!session || !config) {
+      return {
+        userRole: 'USER' as UserRole,
+        permissions: DEFAULT_USER_PERMISSIONS,
+        isAuthorized: false,
+      };
+    }
+    const email = session.email.toLowerCase();
+    if (config.admins.some((a) => a.toLowerCase() === email)) {
+      return {
+        userRole: 'ADMIN' as UserRole,
+        permissions: FULL_ADMIN_PERMISSIONS,
+        isAuthorized: true,
+      };
+    }
+    const matchedUser = config.users.find(
+      (u) => u.email.toLowerCase() === email
+    );
+    if (matchedUser) {
+      return {
+        userRole: 'USER' as UserRole,
+        permissions: matchedUser.permissions,
+        isAuthorized: true,
+      };
+    }
+    return {
+      userRole: 'USER' as UserRole,
+      permissions: DEFAULT_USER_PERMISSIONS,
+      isAuthorized: false,
+    };
+  }, [session, config]);
+
+  const userDisplayName = useMemo(() => {
+    if (!session) return '';
+    return getUserDisplayName(config, session.email, session.displayName);
+  }, [config, session]);
+
+  // Troca de Ano Letivo ou Turno
+  const handleChangeAno = async (nextYear: string) => {
+    setAnoLetivo(nextYear);
+    if (!session || !driveCtx) return;
+    setIsSyncing(true);
+    try {
+      await loadShiftIntoState(session.accessToken, driveCtx, nextYear, turno);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleChangeTurno = async (nextTurno: Turno) => {
+    setTurno(nextTurno);
+    if (!session || !driveCtx) return;
+    const key = `${anoLetivo}_${nextTurno}`;
+    if (!shiftBundles[key]) {
+      setIsSyncing(true);
+      try {
+        await loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, nextTurno);
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        setIsSyncing(false);
+      }
+    }
+  };
+
+  const handleRefreshDrive = async () => {
+    if (!session || !driveCtx) return;
+    setIsSyncing(true);
+    try {
+      const { config: freshConfig } = await bootstrapDriveWorkspace(
+        session.accessToken,
+        session.email,
+        session.displayName
+      );
+      setConfig(freshConfig);
+      const [, loadedReservations] = await Promise.all([
+        loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, turno),
+        loadSpaceReservations(session.accessToken, driveCtx),
+      ]);
+      setReservations(loadedReservations);
+      showToast('success', 'Dados sincronizados com o Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleLoadBothShifts = async () => {
+    if (!session || !driveCtx) return;
+    setIsLoadingAmbos(true);
+    try {
+      await Promise.all([
+        loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, 'Matutino'),
+        loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, 'Integral'),
+      ]);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setIsLoadingAmbos(false);
+    }
+  };
+
+  const currentKey = `${anoLetivo}_${turno}`;
+  const currentBundle: ShiftDataBundle = shiftBundles[currentKey] || {
+    students: [],
+    occurrences: [],
+    auditLogs: [],
+  };
+  const matutinoBundle: ShiftDataBundle = shiftBundles[`${anoLetivo}_Matutino`] || {
+    students: [],
+    occurrences: [],
+    auditLogs: [],
+  };
+  const integralBundle: ShiftDataBundle = shiftBundles[`${anoLetivo}_Integral`] || {
+    students: [],
+    occurrences: [],
+    auditLogs: [],
+  };
+
+  // Contagem efetiva de ocorrências desde o último reset/resolução de alerta
+  const getEffectiveAlertCount = useCallback(
+    (studentId: string): number => {
+      let lastReset = '';
+      for (const log of currentBundle.auditLogs) {
+        if (
+          log.student_id === studentId &&
+          log.resolvido !== false &&
+          log.reset_at > lastReset
+        ) {
+          lastReset = log.reset_at;
+        }
+      }
+      return currentBundle.occurrences.filter(
+        (occ) =>
+          occ.student_id === studentId &&
+          (!lastReset || occ.created_at > lastReset)
+      ).length;
+    },
+    [currentBundle.auditLogs, currentBundle.occurrences]
+  );
+
+  const alertThreshold = config?.alertThreshold ?? 6;
+  const activeAlertCount = useMemo(() => {
+    return currentBundle.students.filter(
+      (s) => getEffectiveAlertCount(s.student_id) >= alertThreshold
+    ).length;
+  }, [currentBundle.students, getEffectiveAlertCount, alertThreshold]);
+
+  // ============================================================================
+  // MUTATIONS (GOOGLE DRIVE + GOOGLE DOCS)
+  // ============================================================================
+  const syncDocForStudent = useCallback(
+    async (
+      student: Student,
+      allOccurrencesForShift: Occurrence[],
+      targetTurno: Turno,
+      alertLogsForShift: AlertResetLog[] = []
+    ): Promise<Student> => {
+      if (!session || !driveCtx) return student;
+      const shiftKey = `${anoLetivo}_${targetTurno}`;
+      let shiftIds = driveCtx.shiftIds[shiftKey];
+      if (!shiftIds) {
+        const loaded = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          targetTurno
+        );
+        shiftIds = loaded.shiftIds;
+      }
+
+      const turmaFolderId = await ensureTurmaFolder(
+        session.accessToken,
+        shiftIds,
+        student.turma
+      );
+      const { docId, docUrl } = await syncStudentGoogleDoc({
+        accessToken: session.accessToken,
+        student,
+        occurrences: allOccurrencesForShift,
+        alertLogs: alertLogsForShift,
+        turmaFolderId,
+        anoLetivo,
+      });
+
+      return {
+        ...student,
+        google_doc_id: docId,
+        google_doc_url: docUrl,
+        updated_at: new Date().toISOString(),
+      };
+    },
+    [session, driveCtx, anoLetivo]
+  );
+
+  // Abertura da ficha com criação automática (lazy creation) caso o aluno ainda não tenha Google Doc
+  const handleOpenDossier = useCallback(
+    async (student: Student) => {
+      setDossierStudent(student);
+      if (student.google_doc_id || !session || !driveCtx) return;
+
+      const shiftKey = `${anoLetivo}_${student.turno}`;
+      const shiftIds = driveCtx.shiftIds[shiftKey];
+      if (!shiftIds) return;
+
+      setIsSyncingDoc(true);
+      try {
+        const updated = await syncDocForStudent(
+          student,
+          currentBundle.occurrences,
+          student.turno,
+          currentBundle.auditLogs
+        );
+        const nextStudents = currentBundle.students.map((s) =>
+          s.student_id === updated.student_id ? updated : s
+        );
+        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+        setShiftBundles((prev) => ({
+          ...prev,
+          [shiftKey]: { ...currentBundle, students: nextStudents },
+        }));
+        setDossierStudent((prev) =>
+          prev?.student_id === updated.student_id ? updated : prev
+        );
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        setIsSyncingDoc(false);
+      }
+    },
+    [
+      session,
+      driveCtx,
+      anoLetivo,
+      currentBundle,
+      syncDocForStudent,
+      handleApiError,
+    ]
+  );
+
+  const handleSaveOccurrence = async (occ: Occurrence, isEdit: boolean) => {
+    if (!session || !driveCtx) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    try {
+      const nextOccurrences = isEdit
+        ? currentBundle.occurrences.map((item) =>
+            item.occurrence_id === occ.occurrence_id ? occ : item
+          )
+        : [...currentBundle.occurrences, occ];
+
+      await saveOccurrencesJson(session.accessToken, shiftIds, nextOccurrences);
+
+      let nextStudents = currentBundle.students;
+      const targetStudent = currentBundle.students.find(
+        (s) => s.student_id === occ.student_id
+      );
+
+      if (targetStudent) {
+        const updatedStudent = await syncDocForStudent(
+          targetStudent,
+          nextOccurrences,
+          turno,
+          currentBundle.auditLogs
+        );
+        nextStudents = currentBundle.students.map((s) =>
+          s.student_id === updatedStudent.student_id ? updatedStudent : s
+        );
+        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+        if (dossierStudent?.student_id === updatedStudent.student_id) {
+          setDossierStudent(updatedStudent);
+        }
+      }
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: {
+          ...currentBundle,
+          students: nextStudents,
+          occurrences: nextOccurrences,
+        },
+      }));
+
+      showToast(
+        'success',
+        'Ocorrência salva e Google Doc do estudante sincronizado.'
+      );
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleDeleteOccurrence = async (occ: Occurrence) => {
+    if (!session || !driveCtx) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    try {
+      const nextOccurrences = currentBundle.occurrences.filter(
+        (item) => item.occurrence_id !== occ.occurrence_id
+      );
+      await saveOccurrencesJson(session.accessToken, shiftIds, nextOccurrences);
+
+      const targetStudent = currentBundle.students.find(
+        (s) => s.student_id === occ.student_id
+      );
+      let nextStudents = currentBundle.students;
+      if (targetStudent) {
+        const updatedStudent = await syncDocForStudent(
+          targetStudent,
+          nextOccurrences,
+          turno,
+          currentBundle.auditLogs
+        );
+        nextStudents = currentBundle.students.map((s) =>
+          s.student_id === updatedStudent.student_id ? updatedStudent : s
+        );
+        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      }
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: {
+          ...currentBundle,
+          students: nextStudents,
+          occurrences: nextOccurrences,
+        },
+      }));
+      showToast('success', 'Ocorrência removida e Google Doc atualizado.');
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleResetStudentAlert = async (
+    student: Student,
+    justificativa: string
+  ) => {
+    if (!session || !driveCtx) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    try {
+      const logEntry: AlertResetLog = {
+        reset_id: generateUuid(),
+        student_id: student.student_id,
+        student_name: student.nome_completo,
+        turma: student.turma,
+        turno: student.turno,
+        ano_letivo: anoLetivo,
+        contagem_anterior: getEffectiveAlertCount(student.student_id),
+        administrador_responsavel: userDisplayName,
+        justificativa,
+        resolvido: true,
+        reset_at: new Date().toISOString(),
+      };
+
+      const nextLogs = [...currentBundle.auditLogs, logEntry];
+      await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+
+      let nextStudents = currentBundle.students;
+      if (student.google_doc_id) {
+        const updatedStudent = await syncDocForStudent(
+          student,
+          currentBundle.occurrences,
+          student.turno,
+          nextLogs
+        );
+        nextStudents = currentBundle.students.map((s) =>
+          s.student_id === updatedStudent.student_id ? updatedStudent : s
+        );
+        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      }
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: {
+          ...currentBundle,
+          students: nextStudents,
+          auditLogs: nextLogs,
+        },
+      }));
+      showToast(
+        'success',
+        `Contagem de alerta de ${student.nome_completo} resetada e auditada.`
+      );
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleResolveAlert = async (params: {
+    student: Student;
+    tipoEncaminhamento: string;
+    descricao: string;
+    dataAtendimento: string;
+    marcarResolvido: boolean;
+  }) => {
+    if (!session || !driveCtx) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    const { student, tipoEncaminhamento, descricao, dataAtendimento, marcarResolvido } =
+      params;
+
+    try {
+      const logEntry: AlertResetLog = {
+        reset_id: generateUuid(),
+        student_id: student.student_id,
+        student_name: student.nome_completo,
+        turma: student.turma,
+        turno: student.turno,
+        ano_letivo: anoLetivo,
+        contagem_anterior: getEffectiveAlertCount(student.student_id),
+        administrador_responsavel: userDisplayName,
+        justificativa: descricao,
+        tipo_encaminhamento: tipoEncaminhamento,
+        data_atendimento: dataAtendimento,
+        resolvido: marcarResolvido,
+        reset_at: new Date().toISOString(),
+      };
+
+      const nextLogs = [...currentBundle.auditLogs, logEntry];
+      await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+
+      const updatedStudent = await syncDocForStudent(
+        student,
+        currentBundle.occurrences,
+        student.turno,
+        nextLogs
+      );
+      const nextStudents = currentBundle.students.map((s) =>
+        s.student_id === updatedStudent.student_id ? updatedStudent : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: {
+          ...currentBundle,
+          students: nextStudents,
+          auditLogs: nextLogs,
+        },
+      }));
+      if (dossierStudent?.student_id === updatedStudent.student_id) {
+        setDossierStudent(updatedStudent);
+      }
+
+      showToast(
+        'success',
+        marcarResolvido
+          ? `Alerta de ${student.nome_completo} resolvido e registrado no Google Doc.`
+          : `Encaminhamento para ${student.nome_completo} registrado e sincronizado.`
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleManualDocSync = async (student: Student) => {
+    if (!session || !driveCtx) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    setIsSyncingDoc(true);
+    try {
+      const updated = await syncDocForStudent(
+        student,
+        currentBundle.occurrences,
+        student.turno,
+        currentBundle.auditLogs
+      );
+      const nextStudents = currentBundle.students.map((s) =>
+        s.student_id === updated.student_id ? updated : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: { ...currentBundle, students: nextStudents },
+      }));
+      setDossierStudent(updated);
+      showToast('success', 'Google Doc sincronizado com sucesso.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setIsSyncingDoc(false);
+    }
+  };
+
+  const handleSaveHistory2025 = async (student: Student, historyText: string) => {
+    if (!session || !driveCtx) return;
+    const shiftKey = `${anoLetivo}_${student.turno}`;
+    const shiftIds = driveCtx.shiftIds[shiftKey];
+    if (!shiftIds) return;
+
+    const studentWithHistory: Student = {
+      ...student,
+      historico_2025: historyText,
+      updated_at: new Date().toISOString(),
+    };
+
+    try {
+      const bundle = shiftBundles[shiftKey] || currentBundle;
+      const preSavedStudents = bundle.students.map((s) =>
+        s.student_id === studentWithHistory.student_id ? studentWithHistory : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, preSavedStudents);
+
+      const updatedWithDoc = await syncDocForStudent(
+        studentWithHistory,
+        bundle.occurrences,
+        student.turno,
+        bundle.auditLogs
+      );
+
+      const finalStudents = preSavedStudents.map((s) =>
+        s.student_id === updatedWithDoc.student_id ? updatedWithDoc : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, finalStudents);
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: { ...bundle, students: finalStudents },
+      }));
+      setDossierStudent((prev) =>
+        prev?.student_id === updatedWithDoc.student_id ? updatedWithDoc : prev
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleSaveStudent = async (
+    student: Student,
+    previousStudent?: Student,
+    syncDoc = true
+  ) => {
+    if (!session || !driveCtx) return;
+
+    try {
+      // Caso de transferência de turno (Matutino <-> Integral)
+      if (previousStudent && previousStudent.turno !== student.turno) {
+        const oldKey = `${anoLetivo}_${previousStudent.turno}`;
+        const newKey = `${anoLetivo}_${student.turno}`;
+        const oldData = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          previousStudent.turno
+        );
+        const newData = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          student.turno
+        );
+
+        const nextOldStudents = oldData.students.filter(
+          (s) => s.student_id !== student.student_id
+        );
+        await saveStudentsJson(
+          session.accessToken,
+          oldData.shiftIds,
+          nextOldStudents
+        );
+
+        let finalStudent = student;
+        if (syncDoc) {
+          finalStudent = await syncDocForStudent(
+            student,
+            newData.occurrences,
+            student.turno,
+            newData.auditLogs
+          );
+        }
+        const nextNewStudents = [...newData.students, finalStudent];
+        await saveStudentsJson(
+          session.accessToken,
+          newData.shiftIds,
+          nextNewStudents
+        );
+
+        setShiftBundles((prev) => ({
+          ...prev,
+          [oldKey]: { ...oldData, students: nextOldStudents },
+          [newKey]: { ...newData, students: nextNewStudents },
+        }));
+        showToast(
+          'success',
+          `Estudante transferido para o turno ${student.turno} (${student.turma}).`
+        );
+        return;
+      }
+
+      // Mesmo turno (criação ou edição/mudança de turma)
+      const targetKey = `${anoLetivo}_${student.turno}`;
+      const shiftData = await loadYearShiftData(
+        session.accessToken,
+        driveCtx,
+        anoLetivo,
+        student.turno
+      );
+
+      let finalStudent = student;
+      if (syncDoc) {
+        finalStudent = await syncDocForStudent(
+          student,
+          shiftData.occurrences,
+          student.turno,
+          shiftData.auditLogs
+        );
+      }
+
+      const exists = shiftData.students.some(
+        (s) => s.student_id === finalStudent.student_id
+      );
+      const nextStudents = exists
+        ? shiftData.students.map((s) =>
+            s.student_id === finalStudent.student_id ? finalStudent : s
+          )
+        : [...shiftData.students, finalStudent];
+
+      await saveStudentsJson(
+        session.accessToken,
+        shiftData.shiftIds,
+        nextStudents
+      );
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [targetKey]: { ...shiftData, students: nextStudents },
+      }));
+      showToast('success', 'Cadastro de estudante salvo no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  // Etapa 1 da importação: gravação instantânea no JSON do Drive
+  const handleBatchSaveStudentsJson = async (
+    newStudents: Student[]
+  ): Promise<Student[]> => {
+    if (!session || !driveCtx) {
+      throw new Error('Sessão do Google Drive indisponível.');
+    }
+
+    try {
+      const byTurno: Record<Turno, Student[]> = {
+        Matutino: newStudents.filter((s) => s.turno === 'Matutino'),
+        Integral: newStudents.filter((s) => s.turno === 'Integral'),
+      };
+
+      for (const targetTurno of ['Matutino', 'Integral'] as Turno[]) {
+        const list = byTurno[targetTurno];
+        if (list.length === 0) continue;
+
+        const targetKey = `${anoLetivo}_${targetTurno}`;
+        const shiftData = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          targetTurno
+        );
+
+        const nextStudents = [...shiftData.students, ...list];
+        await saveStudentsJson(
+          session.accessToken,
+          shiftData.shiftIds,
+          nextStudents
+        );
+
+        setShiftBundles((prev) => ({
+          ...prev,
+          [targetKey]: { ...shiftData, students: nextStudents },
+        }));
+      }
+
+      showToast(
+        'success',
+        `${newStudents.length} estudante(s) gravado(s) em base_estudantes.json no Google Drive.`
+      );
+      return newStudents;
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  // Etapa 2 da importação: geração de Google Docs em lotes de 5 com tratamento de erro isolado
+  const handleSyncStudentsBatch = async (
+    batch: Student[]
+  ): Promise<{
+    synced: Student[];
+    errors: Array<{ studentId: string; studentName: string; error: string }>;
+  }> => {
+    if (!session || !driveCtx) {
+      throw new Error('Sessão do Google Drive indisponível.');
+    }
+
+    const synced: Student[] = [];
+    const errors: Array<{ studentId: string; studentName: string; error: string }> = [];
+
+    const byTurno: Record<Turno, Student[]> = {
+      Matutino: batch.filter((s) => s.turno === 'Matutino'),
+      Integral: batch.filter((s) => s.turno === 'Integral'),
+    };
+
+    for (const targetTurno of ['Matutino', 'Integral'] as Turno[]) {
+      const list = byTurno[targetTurno];
+      if (list.length === 0) continue;
+
+      const targetKey = `${anoLetivo}_${targetTurno}`;
+      const shiftData = await loadYearShiftData(
+        session.accessToken,
+        driveCtx,
+        anoLetivo,
+        targetTurno
+      );
+
+      const updatedMap = new Map<string, Student>();
+
+      for (const st of list) {
+        try {
+          const withDoc = await syncDocForStudent(
+            st,
+            shiftData.occurrences,
+            targetTurno,
+            shiftData.auditLogs
+          );
+          synced.push(withDoc);
+          updatedMap.set(withDoc.student_id, withDoc);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Falha desconhecida';
+          if (msg === 'AUTH_EXPIRED') {
+            handleApiError(err);
+            throw err;
+          }
+          errors.push({
+            studentId: st.student_id,
+            studentName: st.nome_completo,
+            error: msg,
+          });
+        }
+      }
+
+      if (updatedMap.size > 0) {
+        const nextStudents = shiftData.students.map(
+          (s) => updatedMap.get(s.student_id) || s
+        );
+        await saveStudentsJson(
+          session.accessToken,
+          shiftData.shiftIds,
+          nextStudents
+        );
+        setShiftBundles((prev) => ({
+          ...prev,
+          [targetKey]: { ...shiftData, students: nextStudents },
+        }));
+      }
+    }
+
+    return { synced, errors };
+  };
+
+  const handleUploadCarometroPhotos = async (
+    assignments: Array<{ studentId: string; blob: Blob; fileName: string }>
+  ) => {
+    if (!session || !driveCtx || assignments.length === 0) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    try {
+      const folderId = await ensureCarometroFolder(session.accessToken, driveCtx);
+      const updatesByStudentId = new Map<
+        string,
+        { fileId: string; webViewLink: string }
+      >();
+
+      for (const item of assignments) {
+        const uploaded = await uploadImageToDrive(
+          session.accessToken,
+          folderId,
+          item.fileName,
+          item.blob
+        );
+        updatesByStudentId.set(item.studentId, uploaded);
+      }
+
+      const nextStudents = currentBundle.students.map((st) => {
+        const uploaded = updatesByStudentId.get(st.student_id);
+        if (!uploaded) return st;
+        return {
+          ...st,
+          foto_drive_id: uploaded.fileId,
+          foto_url: uploaded.webViewLink,
+          updated_at: new Date().toISOString(),
+        };
+      });
+
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: { ...currentBundle, students: nextStudents },
+      }));
+
+      showToast(
+        'success',
+        `${updatesByStudentId.size} foto(s) do Carômetro salva(s) em /Carometro_Fotos/ no Google Drive.`
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleDeleteStudent = async (student: Student) => {
+    if (!session || !driveCtx) return;
+    const shiftIds = driveCtx.shiftIds[currentKey];
+    if (!shiftIds) return;
+
+    try {
+      const nextStudents = currentBundle.students.filter(
+        (s) => s.student_id !== student.student_id
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: { ...currentBundle, students: nextStudents },
+      }));
+      showToast('success', `${student.nome_completo} removido do cadastro.`);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleSaveConfig = async (nextConfig: SystemConfig) => {
+    if (!session || !driveCtx) return;
+    try {
+      await saveSystemConfig(session.accessToken, driveCtx.configFileId, nextConfig);
+      setConfig(nextConfig);
+      showToast('success', 'Configuração institucional salva no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleSaveCalendarEvents = async (nextEvents: CalendarEvent[]) => {
+    if (!config) return;
+    await handleSaveConfig({ ...config, calendarEvents: nextEvents });
+  };
+
+  const handleSaveReservations = async (nextReservations: SpaceReservation[]) => {
+    if (!session || !driveCtx) return;
+    try {
+      await saveSpaceReservations(
+        session.accessToken,
+        driveCtx,
+        nextReservations
+      );
+      setReservations(nextReservations);
+      showToast('success', 'Agenda de espaços atualizada no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleCreateYear = async (year: string) => {
+    if (!session || !driveCtx || !config) return;
+    try {
+      const nextYears = Array.from(new Set([...config.years, year])).sort();
+      const nextConfig: SystemConfig = { ...config, years: nextYears };
+      await saveSystemConfig(session.accessToken, driveCtx.configFileId, nextConfig);
+      await loadYearShiftData(session.accessToken, driveCtx, year, 'Matutino');
+      await loadYearShiftData(session.accessToken, driveCtx, year, 'Integral');
+      setConfig(nextConfig);
+      setAnoLetivo(year);
+      showToast('success', `Ano letivo ${year} criado no Google Drive.`);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleDeleteYear = async (year: string) => {
+    if (!session || !driveCtx || !config) return;
+    try {
+      const folderId = driveCtx.yearFolderIds[year];
+      if (folderId) {
+        await trashFolder(session.accessToken, folderId);
+      }
+      const nextYears = config.years.filter((y) => y !== year);
+      const nextConfig: SystemConfig = { ...config, years: nextYears };
+      await saveSystemConfig(session.accessToken, driveCtx.configFileId, nextConfig);
+      setConfig(nextConfig);
+
+      if (anoLetivo === year && nextYears[0]) {
+        await handleChangeAno(nextYears[0]);
+      }
+      showToast('success', `Ano letivo ${year} removido com segurança.`);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  // ============================================================================
+  // RENDER
+  // ============================================================================
+  if (needsAuth || !session) {
+    return (
+      <LoginScreen
+        isLoggingIn={isLoggingIn}
+        errorMessage={authError}
+        onLogin={handleLogin}
+      />
+    );
+  }
+
+  if (!config || !driveCtx) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] p-6 text-center">
+        <div className="flex items-center gap-3">
+          <img
+            src="/images/logo-silva-mello.png"
+            alt="Brasão EEEM Dr. Silva Mello"
+            className="h-20 w-20 object-contain"
+          />
+          <img
+            src="/images/logo-escola-do-futuro.png"
+            alt="Selo Programa Escola do Futuro"
+            className="h-16 w-16 object-contain"
+          />
+        </div>
+        <h1 className="mt-4 font-display text-lg font-bold text-[#1C2F57]">
+          Conectando ao Google Drive Institucional...
+        </h1>
+        <p className="mt-1 text-sm text-[#475569]">
+          Verificando estrutura em /EEEM_Dr_Silva_Mello_Sistema/
+        </p>
+      </div>
+    );
+  }
+
+  if (!isAuthorized) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] p-6 text-center">
+        <div className="max-w-md rounded-xl border border-[#E2E8F0] bg-white p-8 shadow-sm">
+          <img
+            src="/images/logo-silva-mello.png"
+            alt="Brasão EEEM Dr. Silva Mello"
+            className="mx-auto h-16 w-16 object-contain"
+          />
+          <h1 className="mt-4 font-display text-xl font-bold text-[#1C2F57]">
+            Acesso Restrito à Equipe Autorizada
+          </h1>
+          <p className="mt-2 text-sm text-[#475569]">
+            O e-mail <strong className="text-[#0F172A]">{session.email}</strong>{' '}
+            não está listado nas permissões de <em>config_sistema.json</em>.
+            Solicite habilitação à direção/administração escolar.
+          </p>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="mt-6 rounded-lg bg-[#1C2F57] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#142240]"
+          >
+            Sair e trocar de conta
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const configuredSpaces =
+    config.espacosAlternativos && config.espacosAlternativos.length > 0
+      ? config.espacosAlternativos
+      : DEFAULT_SPACES;
+
+  return (
+    <AppShell
+      activeModule={activeModule}
+      onSelectModule={setActiveModule}
+      anoLetivo={anoLetivo}
+      availableYears={config.years}
+      onChangeAno={handleChangeAno}
+      turno={turno}
+      onChangeTurno={handleChangeTurno}
+      alertCount={activeAlertCount}
+      userEmail={session.email}
+      userName={userDisplayName}
+      userRole={userRole}
+      permissions={permissions}
+      isSyncing={isSyncing}
+      onRefreshDrive={handleRefreshDrive}
+      onLogout={handleLogout}
+    >
+      {toast && (
+        <div
+          role="status"
+          className={`no-print mb-5 rounded-xl border px-4 py-3 text-xs font-medium ${
+            toast.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-red-200 bg-red-50 text-[#DC2626]'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
+
+      {activeModule === 'hub' && (
+        <HubHome
+          anoLetivo={anoLetivo}
+          turno={turno}
+          students={currentBundle.students}
+          occurrences={currentBundle.occurrences}
+          alertCount={activeAlertCount}
+          alertThreshold={alertThreshold}
+          userRole={userRole}
+          permissions={permissions}
+          onSelectModule={setActiveModule}
+        />
+      )}
+
+      {activeModule === 'ocorrencias' && (
+        <OccurrencesModule
+          anoLetivo={anoLetivo}
+          turno={turno}
+          onChangeTurno={handleChangeTurno}
+          students={currentBundle.students}
+          occurrences={currentBundle.occurrences}
+          auditLogs={currentBundle.auditLogs}
+          alertThreshold={alertThreshold}
+          userDisplayName={userDisplayName}
+          userRole={userRole}
+          permissions={permissions}
+          getEffectiveAlertCount={getEffectiveAlertCount}
+          onSaveOccurrence={handleSaveOccurrence}
+          onDeleteOccurrence={handleDeleteOccurrence}
+          onResetStudentAlert={handleResetStudentAlert}
+          onOpenDossier={handleOpenDossier}
+        />
+      )}
+
+      {activeModule === 'alertas' && (
+        <AlertsCenterModule
+          anoLetivo={anoLetivo}
+          turno={turno}
+          accessToken={session.accessToken}
+          students={currentBundle.students}
+          occurrences={currentBundle.occurrences}
+          auditLogs={currentBundle.auditLogs}
+          alertThreshold={alertThreshold}
+          userDisplayName={userDisplayName}
+          userRole={userRole}
+          permissions={permissions}
+          getEffectiveAlertCount={getEffectiveAlertCount}
+          onResolveAlert={handleResolveAlert}
+          onOpenDossier={handleOpenDossier}
+        />
+      )}
+
+      {activeModule === 'carometro' && (
+        <CarometroModule
+          anoLetivo={anoLetivo}
+          turno={turno}
+          onChangeTurno={handleChangeTurno}
+          accessToken={session.accessToken}
+          students={currentBundle.students}
+          alertThreshold={alertThreshold}
+          userRole={userRole}
+          getEffectiveAlertCount={getEffectiveAlertCount}
+          onUploadCarometroPhotos={handleUploadCarometroPhotos}
+          onOpenDossier={handleOpenDossier}
+        />
+      )}
+
+      {activeModule === 'estatisticas' && (
+        <StatisticsModule
+          anoLetivo={anoLetivo}
+          availableYears={config.years}
+          onChangeAno={handleChangeAno}
+          activeTurno={turno}
+          matutinoStudents={matutinoBundle.students}
+          matutinoOccurrences={matutinoBundle.occurrences}
+          matutinoAuditLogs={matutinoBundle.auditLogs}
+          integralStudents={integralBundle.students}
+          integralOccurrences={integralBundle.occurrences}
+          integralAuditLogs={integralBundle.auditLogs}
+          isLoadingAmbos={isLoadingAmbos}
+          onLoadBothShifts={handleLoadBothShifts}
+          alertThreshold={alertThreshold}
+          userRole={userRole}
+          permissions={permissions}
+          onOpenDossier={handleOpenDossier}
+        />
+      )}
+
+      {activeModule === 'regimento' && <RegimentoModule />}
+
+      {activeModule === 'calendario' && (
+        <CalendarModule
+          anoLetivo={anoLetivo}
+          events={config.calendarEvents}
+          userDisplayName={userDisplayName}
+          userRole={userRole}
+          permissions={permissions}
+          onSaveEvents={handleSaveCalendarEvents}
+        />
+      )}
+
+      {activeModule === 'espacos' && (
+        <SpacesBookingModule
+          spaces={configuredSpaces}
+          reservations={reservations}
+          activeTurno={turno}
+          userEmail={session.email}
+          userDisplayName={userDisplayName}
+          userRole={userRole}
+          permissions={permissions}
+          onSaveReservations={handleSaveReservations}
+        />
+      )}
+
+      {activeModule === 'armarios' && (
+        <LockersModule
+          anoLetivo={anoLetivo}
+          turno={turno}
+          students={currentBundle.students}
+        />
+      )}
+
+      {activeModule === 'estudantes' && userRole === 'ADMIN' && (
+        <StudentsManagerModule
+          anoLetivo={anoLetivo}
+          turno={turno}
+          accessToken={session.accessToken}
+          students={currentBundle.students}
+          onSaveStudent={handleSaveStudent}
+          onBatchSaveStudentsJson={handleBatchSaveStudentsJson}
+          onSyncStudentsBatch={handleSyncStudentsBatch}
+          onDeleteStudent={handleDeleteStudent}
+          onOpenDossier={handleOpenDossier}
+        />
+      )}
+
+      {activeModule === 'admin' && userRole === 'ADMIN' && (
+        <AdminPanelModule
+          config={config}
+          currentAdminEmail={session.email}
+          anoLetivo={anoLetivo}
+          auditLogs={currentBundle.auditLogs}
+          onSaveConfig={handleSaveConfig}
+          onCreateYear={handleCreateYear}
+          onDeleteYear={handleDeleteYear}
+        />
+      )}
+
+      <StudentDossierModal
+        student={dossierStudent}
+        accessToken={session.accessToken}
+        occurrences={currentBundle.occurrences}
+        auditLogs={currentBundle.auditLogs}
+        anoLetivo={anoLetivo}
+        alertThreshold={alertThreshold}
+        effectiveCount={
+          dossierStudent ? getEffectiveAlertCount(dossierStudent.student_id) : 0
+        }
+        isSyncingDoc={isSyncingDoc}
+        onSyncDoc={handleManualDocSync}
+        onSaveHistory2025={handleSaveHistory2025}
+        onOpenResetAlert={() => {
+          setDossierStudent(null);
+          setActiveModule('alertas');
+        }}
+        onClose={() => setDossierStudent(null)}
+      />
+    </AppShell>
+  );
+}

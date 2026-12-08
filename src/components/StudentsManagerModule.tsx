@@ -1,0 +1,1159 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Download,
+  Edit3,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { Student, StudentContact, Turno } from '../types/school';
+import {
+  formatDateBr,
+  generateUuid,
+  normalizeDateIso,
+  normalizeTextKey,
+  normalizeTurma,
+  parseSpreadsheetRowToStudent,
+  sanitizeExternalUrl,
+} from '../lib/normalizers';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { DrivePhoto } from './ui/DrivePhoto';
+
+interface BatchErrorItem {
+  studentId: string;
+  studentName: string;
+  error: string;
+}
+
+interface StudentsManagerModuleProps {
+  anoLetivo: string;
+  turno: Turno;
+  accessToken: string | null;
+  students: Student[];
+  onSaveStudent: (
+    student: Student,
+    previousStudent?: Student,
+    syncDoc?: boolean
+  ) => Promise<void>;
+  onBatchSaveStudentsJson: (newStudents: Student[]) => Promise<Student[]>;
+  onSyncStudentsBatch: (
+    batch: Student[]
+  ) => Promise<{
+    synced: Student[];
+    errors: BatchErrorItem[];
+  }>;
+  onDeleteStudent: (student: Student) => Promise<void>;
+  onOpenDossier: (student: Student) => void;
+}
+
+const BATCH_SIZE = 5;
+const BATCH_DELAY_MS = 650;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
+  anoLetivo,
+  turno,
+  accessToken,
+  students,
+  onSaveStudent,
+  onBatchSaveStudentsJson,
+  onSyncStudentsBatch,
+  onDeleteStudent,
+  onOpenDossier,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [search, setSearch] = useState('');
+  const [filterTurma, setFilterTurma] = useState('TODAS');
+
+  // Formulário individual
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [idSeges, setIdSeges] = useState('');
+  const [nomeCompleto, setNomeCompleto] = useState('');
+  const [dataNascimento, setDataNascimento] = useState('');
+  const [anoEscolaridade, setAnoEscolaridade] = useState('');
+  const [turma, setTurma] = useState('Turma 01');
+  const [studentTurno, setStudentTurno] = useState<Turno>(turno);
+  const [mae, setMae] = useState('');
+  const [pai, setPai] = useState('');
+  const [enderecoUnificado, setEnderecoUnificado] = useState('');
+  const [fotoUrl, setFotoUrl] = useState('');
+  const [contatos, setContatos] = useState<StudentContact[]>([
+    { nome: '', telefone: '', parentesco: 'Mãe' },
+  ]);
+  const [syncDocOnSave, setSyncDocOnSave] = useState(true);
+
+  // Importador em lote (.xlsx / .csv)
+  const [importPreview, setImportPreview] = useState<
+    Array<Omit<Student, 'student_id' | 'created_at' | 'updated_at'>>
+  >([]);
+  const [detectedSheetName, setDetectedSheetName] = useState<string>('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [createDocsOnImport, setCreateDocsOnImport] = useState(true);
+
+  // Fila de geração em lotes (5 alunos por lote)
+  const [docQueue, setDocQueue] = useState<Student[]>([]);
+  const [queueTotal, setQueueTotal] = useState(0);
+  const [queueCompleted, setQueueCompleted] = useState(0);
+  const [queueRunning, setQueueRunning] = useState(false);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [queueErrors, setQueueErrors] = useState<BatchErrorItem[]>([]);
+  const pauseRef = useRef(false);
+  const abortRef = useRef(false);
+
+  // Confirmações
+  const [pendingSave, setPendingSave] = useState<Student | null>(null);
+  const [pendingBatchConfirm, setPendingBatchConfirm] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Student | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current = true;
+    };
+  }, []);
+
+  const turmas = useMemo(() => {
+    const set = new Set(students.map((s) => s.turma));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [students]);
+
+  const studentsMissingDoc = useMemo(
+    () => students.filter((s) => !s.google_doc_id),
+    [students]
+  );
+
+  const filteredStudents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return students
+      .filter((s) => (filterTurma === 'TODAS' ? true : s.turma === filterTurma))
+      .filter((s) =>
+        !q
+          ? true
+          : s.nome_completo.toLowerCase().includes(q) ||
+            s.turma.toLowerCase().includes(q) ||
+            (s.id_seges || '').toLowerCase().includes(q) ||
+            s.filiacao.mae.toLowerCase().includes(q)
+      )
+      .sort(
+        (a, b) =>
+          a.turma.localeCompare(b.turma, 'pt-BR') ||
+          a.nome_completo.localeCompare(b.nome_completo, 'pt-BR')
+      );
+  }, [students, filterTurma, search]);
+
+  const resetForm = () => {
+    setEditingStudent(null);
+    setIdSeges('');
+    setNomeCompleto('');
+    setDataNascimento('');
+    setAnoEscolaridade('');
+    setTurma('Turma 01');
+    setStudentTurno(turno);
+    setMae('');
+    setPai('');
+    setEnderecoUnificado('');
+    setFotoUrl('');
+    setContatos([{ nome: '', telefone: '', parentesco: 'Mãe' }]);
+  };
+
+  const handleStartEdit = (st: Student) => {
+    setEditingStudent(st);
+    setIdSeges(st.id_seges || '');
+    setNomeCompleto(st.nome_completo);
+    setDataNascimento(st.data_nascimento);
+    setAnoEscolaridade(st.ano_escolaridade || '');
+    setTurma(st.turma);
+    setStudentTurno(st.turno);
+    setMae(st.filiacao.mae);
+    setPai(st.filiacao.pai);
+    setEnderecoUnificado(st.endereco_unificado || '');
+    setFotoUrl(st.foto_url);
+    setContatos(
+      st.contatos.length > 0
+        ? st.contatos
+        : [{ nome: '', telefone: '', parentesco: 'Mãe' }]
+    );
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePrepareSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nomeCompleto.trim()) return;
+
+    const now = new Date().toISOString();
+    const cleanedContacts = contatos
+      .map((c) => ({
+        nome: c.nome.trim(),
+        telefone: c.telefone.trim(),
+        parentesco: c.parentesco.trim() || 'Responsável',
+      }))
+      .filter((c) => c.nome || c.telefone);
+
+    const payload: Student = {
+      student_id: editingStudent?.student_id || generateUuid(),
+      id_seges: idSeges.trim() || undefined,
+      nome_completo: nomeCompleto.trim().replace(/\s+/g, ' '),
+      data_nascimento: normalizeDateIso(dataNascimento),
+      ano_escolaridade: anoEscolaridade.trim() || undefined,
+      endereco_unificado: enderecoUnificado.trim() || undefined,
+      filiacao: {
+        mae: mae.trim(),
+        pai: pai.trim(),
+      },
+      contatos: cleanedContacts,
+      turma: normalizeTurma(turma),
+      turno: studentTurno,
+      foto_url: sanitizeExternalUrl(fotoUrl),
+      foto_drive_id: editingStudent?.foto_drive_id,
+      historico_2025: editingStudent?.historico_2025,
+      google_doc_id: editingStudent?.google_doc_id,
+      google_doc_url: editingStudent?.google_doc_url,
+      created_at: editingStudent?.created_at || now,
+      updated_at: now,
+    };
+
+    setPendingSave(payload);
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportError(null);
+    setDetectedSheetName('');
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+        setImportError('A planilha enviada não possui nenhuma aba legível.');
+        return;
+      }
+
+      // Seleciona na ordem: Importacao_Estudantes -> Estudantes -> primeira aba
+      const targetSheet =
+        workbook.SheetNames.find(
+          (name) => normalizeTextKey(name) === 'importacaoestudantes'
+        ) ||
+        workbook.SheetNames.find((name) => normalizeTextKey(name) === 'estudantes') ||
+        workbook.SheetNames[0];
+
+      setDetectedSheetName(targetSheet);
+
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[targetSheet],
+        { defval: '' }
+      );
+      const parsed = rows
+        .map((r) => parseSpreadsheetRowToStudent(r, turno))
+        .filter(
+          (item): item is Omit<Student, 'student_id' | 'created_at' | 'updated_at'> =>
+            item !== null
+        );
+
+      if (parsed.length === 0) {
+        setImportError(
+          `Nenhum estudante válido encontrado na aba "${targetSheet}". Verifique se existe a coluna "Nome_Completo" ou "nome_completo".`
+        );
+        return;
+      }
+      setImportPreview(parsed);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'erro desconhecido';
+      setImportError(
+        `Não foi possível ler a planilha (.xlsx/.csv): ${detail}`
+      );
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDownloadTemplate = () => {
+    const templateRows = [
+      {
+        ID_SEGES: '2026001234',
+        Nome_Completo: 'Ana Beatriz Costa Silva',
+        Data_Nascimento: '15/04/2009',
+        Turno: turno,
+        Ano_Escolaridade: '1ª Série EM',
+        Turma: 'Turma 01',
+        Filiacao_1: 'Maria Helena Costa',
+        Filiacao_2: 'Carlos Eduardo Silva',
+        Nome_Responsavel: 'Maria Helena Costa',
+        Parentesco_Responsavel: 'Mãe',
+        Telefones: '(27) 99999-1111; (27) 98888-0000',
+        Endereco_Unificado: 'Rua Principal, 120 - Guarapari/ES',
+      },
+      {
+        ID_SEGES: '2026005678',
+        Nome_Completo: 'Lucas Gabriel Ferreira',
+        Data_Nascimento: '22/08/2008',
+        Turno: turno,
+        Ano_Escolaridade: '2ª Série EM',
+        Turma: 'Turma 02',
+        Filiacao_1: 'Patrícia Ferreira',
+        Filiacao_2: '',
+        Nome_Responsavel: 'Patrícia Ferreira',
+        Parentesco_Responsavel: 'Mãe',
+        Telefones: '(27) 99999-2222',
+        Endereco_Unificado: 'Av. Central, 45 - Guarapari/ES',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(templateRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Importacao_Estudantes');
+    XLSX.writeFile(wb, `modelo_seges_silva_mello_${turno}.xlsx`);
+  };
+
+  const runBatchQueue = async (itemsToSync: Student[], startIndex = 0) => {
+    if (itemsToSync.length === 0) return;
+
+    pauseRef.current = false;
+    abortRef.current = false;
+    setQueuePaused(false);
+    setQueueRunning(true);
+
+    try {
+      for (let i = startIndex; i < itemsToSync.length; i += BATCH_SIZE) {
+        if (abortRef.current || pauseRef.current) {
+          break;
+        }
+
+        const slice = itemsToSync.slice(i, i + BATCH_SIZE);
+        try {
+          const result = await onSyncStudentsBatch(slice);
+          if (result.errors.length > 0) {
+            setQueueErrors((prev) => [...prev, ...result.errors]);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Falha no lote';
+          setQueueErrors((prev) => [
+            ...prev,
+            ...slice.map((s) => ({
+              studentId: s.student_id,
+              studentName: s.nome_completo,
+              error: msg,
+            })),
+          ]);
+        }
+
+        const nextDone = Math.min(i + slice.length, itemsToSync.length);
+        setQueueCompleted(nextDone);
+
+        if (nextDone < itemsToSync.length && !pauseRef.current && !abortRef.current) {
+          await sleep(BATCH_DELAY_MS);
+        }
+      }
+    } finally {
+      setQueueRunning(false);
+    }
+  };
+
+  const startBatchQueue = (targetStudents: Student[]) => {
+    setDocQueue(targetStudents);
+    setQueueTotal(targetStudents.length);
+    setQueueCompleted(0);
+    setQueueErrors([]);
+    void runBatchQueue(targetStudents, 0);
+  };
+
+  const handlePauseResumeQueue = () => {
+    if (queueRunning) {
+      pauseRef.current = true;
+      setQueuePaused(true);
+    } else if (queuePaused && queueCompleted < docQueue.length) {
+      void runBatchQueue(docQueue, queueCompleted);
+    }
+  };
+
+  const handleClearQueue = () => {
+    abortRef.current = true;
+    pauseRef.current = true;
+    setQueueRunning(false);
+    setQueuePaused(false);
+    setDocQueue([]);
+    setQueueTotal(0);
+    setQueueCompleted(0);
+    setQueueErrors([]);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Importação em Lote (.xlsx / .csv) */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="rounded-lg bg-[#F08A1D]/15 p-2.5 text-[#D97706] shrink-0">
+              <FileSpreadsheet className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="font-display text-lg font-bold text-[#1C2F57]">
+                Importação em Lote via Planilha SEGES (.xlsx / .csv)
+              </h1>
+              <p className="text-xs text-[#475569]">
+                Etapa 1: gravação instantânea em{' '}
+                <span className="font-mono">base_estudantes.json</span> · Etapa 2:
+                criação de Google Docs em lotes seguros de 5 estudantes com pausa e
+                retomada.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 text-[#F08A1D]" />
+              <span>Baixar Planilha Modelo (12 Colunas)</span>
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Selecionar Planilha</span>
+            </button>
+          </div>
+        </div>
+
+        {importError && (
+          <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-[#DC2626]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{importError}</span>
+          </div>
+        )}
+
+        {/* Painel de Progresso de Lotes Google Docs */}
+        {queueTotal > 0 && (
+          <div className="mt-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {queueCompleted >= queueTotal && !queueRunning ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <FileText className="h-4 w-4 text-[#1C2F57]" />
+                )}
+                <div>
+                  <p className="text-xs font-bold text-[#1C2F57]">
+                    Geração de Google Docs em Lotes — {queueCompleted} de {queueTotal}{' '}
+                    concluídos
+                  </p>
+                  <p className="text-[11px] text-[#475569]">
+                    {queueRunning
+                      ? 'Processando em lotes de 5 alunos com intervalo anti-bloqueio...'
+                      : queuePaused
+                      ? 'Fila pausada pelo operador. Clique em Retomar para continuar.'
+                      : queueErrors.length > 0
+                      ? `Processamento encerrado com ${queueErrors.length} falha(s) registrada(s).`
+                      : 'Todos os documentos do lote foram sincronizados no Google Drive.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {queueCompleted < queueTotal && (
+                  <button
+                    type="button"
+                    onClick={handlePauseResumeQueue}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
+                  >
+                    {queueRunning ? (
+                      <>
+                        <Pause className="h-3.5 w-3.5 text-[#F08A1D]" />
+                        <span>Pausar</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Retomar</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {!queueRunning && (
+                  <button
+                    type="button"
+                    onClick={handleClearQueue}
+                    className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#475569] hover:bg-slate-100"
+                    title="Fechar painel de progresso"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full bg-[#1C2F57] transition-all duration-300"
+                style={{
+                  width: `${
+                    queueTotal > 0 ? Math.round((queueCompleted / queueTotal) * 100) : 0
+                  }%`,
+                }}
+              />
+            </div>
+
+            {queueErrors.length > 0 && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3">
+                <p className="text-[11px] font-bold text-[#DC2626] mb-1.5">
+                  Log Explícito de Erros ({queueErrors.length})
+                </p>
+                <ul className="max-h-32 overflow-y-auto space-y-1 text-[11px] text-red-800">
+                  {queueErrors.map((err, i) => (
+                    <li key={`${err.studentId}-${i}`}>
+                      <strong>{err.studentName}:</strong> {err.error}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Alerta de Docs Pendentes */}
+        {studentsMissingDoc.length > 0 && !queueRunning && queueTotal === 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+            <span>
+              Existem <strong>{studentsMissingDoc.length}</strong> estudante(s) neste
+              turno que ainda não possuem Google Doc criado no Drive (também criado
+              automaticamente ao abrir a ficha ou registrar ocorrência).
+            </span>
+            <button
+              type="button"
+              onClick={() => startBatchQueue(studentsMissingDoc)}
+              className="rounded-lg bg-[#F08A1D] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#D97706] whitespace-nowrap shrink-0"
+            >
+              Gerar {studentsMissingDoc.length} Docs Pendentes (Lotes de 5)
+            </button>
+          </div>
+        )}
+
+        {importPreview.length > 0 && (
+          <div className="mt-5 space-y-4 border-t border-[#E2E8F0] pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-[#0F172A]">
+                  Pré-visualização ({importPreview.length} estudantes · Aba:{' '}
+                  <span className="text-[#1C2F57]">{detectedSheetName}</span>)
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  A base JSON é salva imediatamente (&lt; 2s) antes da fila de Docs.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-xs text-[#0F172A]">
+                  <input
+                    type="checkbox"
+                    checked={createDocsOnImport}
+                    onChange={(e) => setCreateDocsOnImport(e.target.checked)}
+                    className="h-4 w-4 accent-[#1C2F57]"
+                  />
+                  <span>Gerar Google Docs em lotes após salvar JSON</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setImportPreview([])}
+                  className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#475569]"
+                >
+                  Descartar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingBatchConfirm(true)}
+                  className="rounded-lg bg-[#F08A1D] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#D97706]"
+                >
+                  Confirmar Importação
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-72 overflow-auto rounded-xl border border-[#E2E8F0]">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
+                  <tr>
+                    <th className="px-3 py-2 font-semibold">ID SEGES</th>
+                    <th className="px-3 py-2 font-semibold">Nome Completo</th>
+                    <th className="px-3 py-2 font-semibold">Turno / Turma</th>
+                    <th className="px-3 py-2 font-semibold">Escolaridade</th>
+                    <th className="px-3 py-2 font-semibold">Nascimento</th>
+                    <th className="px-3 py-2 font-semibold">Filiação</th>
+                    <th className="px-3 py-2 font-semibold">Telefones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {importPreview.slice(0, 120).map((row, idx) => (
+                    <tr key={idx}>
+                      <td className="px-3 py-2 font-mono text-[11px] text-[#475569]">
+                        {row.id_seges || '—'}
+                      </td>
+                      <td className="px-3 py-2 font-medium text-[#0F172A]">
+                        {row.nome_completo}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {row.turno} · {row.turma}
+                      </td>
+                      <td className="px-3 py-2 text-[#475569]">
+                        {row.ano_escolaridade || '—'}
+                      </td>
+                      <td className="px-3 py-2 font-mono tabular-nums">
+                        {formatDateBr(row.data_nascimento)}
+                      </td>
+                      <td className="px-3 py-2 text-[#475569]">
+                        {[row.filiacao.mae, row.filiacao.pai]
+                          .filter(Boolean)
+                          .join(' / ') || '—'}
+                      </td>
+                      <td className="px-3 py-2 text-[#475569]">
+                        {row.contatos.map((c) => c.telefone).join(' · ') || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Cadastro Individual / Edição / Transferência */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+          <div className="flex items-center gap-2.5">
+            <UserPlus className="h-5 w-5 text-[#1C2F57]" />
+            <div>
+              <h2 className="font-display text-base font-bold text-[#1C2F57]">
+                {editingStudent
+                  ? `Editar / Transferir Estudante: ${editingStudent.nome_completo}`
+                  : 'Inclusão Individual de Estudante'}
+              </h2>
+              <p className="text-xs text-[#475569]">
+                Alterar turma ou turno move automaticamente a ficha do estudante no
+                Google Drive.
+              </p>
+            </div>
+          </div>
+          {editingStudent && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#475569]"
+            >
+              Cancelar edição
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handlePrepareSave} className="mt-5 space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                ID SEGES
+              </label>
+              <input
+                type="text"
+                value={idSeges}
+                onChange={(e) => setIdSeges(e.target.value)}
+                placeholder="Opcional"
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
+              />
+            </div>
+
+            <div className="md:col-span-4">
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Nome Completo
+              </label>
+              <input
+                type="text"
+                required
+                value={nomeCompleto}
+                onChange={(e) => setNomeCompleto(e.target.value)}
+                placeholder="Nome completo do estudante"
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Nascimento
+              </label>
+              <input
+                type="date"
+                value={dataNascimento}
+                onChange={(e) => setDataNascimento(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Turno
+              </label>
+              <select
+                value={studentTurno}
+                onChange={(e) => setStudentTurno(e.target.value as Turno)}
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+              >
+                <option value="Matutino">Matutino</option>
+                <option value="Integral">Integral</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Turma
+              </label>
+              <input
+                type="text"
+                required
+                value={turma}
+                onChange={(e) => setTurma(e.target.value)}
+                placeholder="Ex.: Turma 01"
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Ano / Escolaridade
+              </label>
+              <input
+                type="text"
+                value={anoEscolaridade}
+                onChange={(e) => setAnoEscolaridade(e.target.value)}
+                placeholder="Ex.: 1ª Série EM"
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Filiação 1 (Mãe)
+              </label>
+              <input
+                type="text"
+                value={mae}
+                onChange={(e) => setMae(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Filiação 2 (Pai)
+              </label>
+              <input
+                type="text"
+                value={pai}
+                onChange={(e) => setPai(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                URL da Foto (opcional)
+              </label>
+              <input
+                type="url"
+                value={fotoUrl}
+                onChange={(e) => setFotoUrl(e.target.value)}
+                placeholder="https://..."
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#0F172A]">
+              Endereço Unificado
+            </label>
+            <input
+              type="text"
+              value={enderecoUnificado}
+              onChange={(e) => setEnderecoUnificado(e.target.value)}
+              placeholder="Rua, número, bairro, município..."
+              className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+            />
+          </div>
+
+          {/* Lista Estruturada de Contatos */}
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#1C2F57]">
+                Contatos Familiares Normalizados
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setContatos((prev) => [
+                    ...prev,
+                    { nome: '', telefone: '', parentesco: 'Responsável' },
+                  ])
+                }
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1C2F57] hover:underline"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Adicionar contato</span>
+              </button>
+            </div>
+
+            {contatos.map((c, idx) => (
+              <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <input
+                  type="text"
+                  value={c.nome}
+                  onChange={(e) => {
+                    const next = [...contatos];
+                    next[idx] = { ...next[idx], nome: e.target.value };
+                    setContatos(next);
+                  }}
+                  placeholder="Nome do responsável"
+                  className="sm:col-span-5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  value={c.telefone}
+                  onChange={(e) => {
+                    const next = [...contatos];
+                    next[idx] = { ...next[idx], telefone: e.target.value };
+                    setContatos(next);
+                  }}
+                  placeholder="Telefone / WhatsApp"
+                  className="sm:col-span-4 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-mono text-xs"
+                />
+                <div className="sm:col-span-3 flex gap-2">
+                  <input
+                    type="text"
+                    value={c.parentesco}
+                    onChange={(e) => {
+                      const next = [...contatos];
+                      next[idx] = { ...next[idx], parentesco: e.target.value };
+                      setContatos(next);
+                    }}
+                    placeholder="Parentesco"
+                    className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
+                  />
+                  {contatos.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setContatos((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      className="rounded-lg border border-[#E2E8F0] bg-white px-2 text-[#DC2626] hover:bg-red-50"
+                      aria-label="Remover contato"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs text-[#0F172A]">
+              <input
+                type="checkbox"
+                checked={syncDocOnSave}
+                onChange={(e) => setSyncDocOnSave(e.target.checked)}
+                className="h-4 w-4 accent-[#1C2F57]"
+              />
+              <span>Criar/Atualizar Google Doc individual na pasta da turma</span>
+            </label>
+
+            <button
+              type="submit"
+              className="rounded-lg bg-[#1C2F57] px-5 py-2 text-xs font-semibold text-white hover:bg-[#142240]"
+            >
+              {editingStudent ? 'Salvar Alterações' : 'Cadastrar Estudante'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Lista de Estudantes */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
+        <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-base font-bold text-[#0F172A]">
+              Estudantes Cadastrados ({filteredStudents.length})
+            </h2>
+            <p className="text-xs text-[#475569]">
+              Ano Letivo {anoLetivo} · Turno {turno}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              value={filterTurma}
+              onChange={(e) => setFilterTurma(e.target.value)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="TODAS">Todas as turmas</option>
+              {turmas.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar por nome, SEGES ou mãe..."
+                className="w-60 rounded-lg border border-[#E2E8F0] pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+        </div>
+
+        {filteredStudents.length === 0 ? (
+          <div className="py-10 text-center text-sm text-[#475569]">
+            Nenhum estudante cadastrado neste turno.
+          </div>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
+                <tr>
+                  <th className="px-3.5 py-2.5 font-semibold">Estudante</th>
+                  <th className="px-3.5 py-2.5 font-semibold">Turma / Série</th>
+                  <th className="px-3.5 py-2.5 font-semibold">Nascimento</th>
+                  <th className="px-3.5 py-2.5 font-semibold">Contatos</th>
+                  <th className="px-3.5 py-2.5 font-semibold">Google Doc</th>
+                  <th className="px-3.5 py-2.5 font-semibold text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {filteredStudents.map((st) => {
+                  const safeDoc = sanitizeExternalUrl(st.google_doc_url);
+                  return (
+                    <tr key={st.student_id} className="hover:bg-slate-50/70">
+                      <td className="px-3.5 py-3">
+                        <div className="flex items-center gap-2.5">
+                          <DrivePhoto
+                            accessToken={accessToken}
+                            driveFileId={st.foto_drive_id}
+                            externalUrl={st.foto_url}
+                            studentName={st.nome_completo}
+                            className="h-9 w-9 rounded-lg shrink-0"
+                            textClassName="text-[11px] font-bold"
+                          />
+                          <div>
+                            <p className="font-semibold text-[#0F172A]">
+                              {st.nome_completo}
+                            </p>
+                            <p className="font-mono text-[10px] text-[#475569]">
+                              {st.id_seges
+                                ? `SEGES: ${st.id_seges} · UUID: ${st.student_id.slice(0, 6)}`
+                                : `UUID: ${st.student_id.slice(0, 8)}`}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-3 font-medium text-[#1C2F57] whitespace-nowrap">
+                        <span>{st.turma}</span>
+                        {st.ano_escolaridade && (
+                          <span className="block text-[11px] font-normal text-[#475569]">
+                            {st.ano_escolaridade}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-3 font-mono tabular-nums text-[#475569]">
+                        {formatDateBr(st.data_nascimento)}
+                      </td>
+                      <td className="px-3.5 py-3 text-[#475569]">
+                        {st.contatos[0]
+                          ? `${st.contatos[0].telefone} (${st.contatos[0].parentesco})`
+                          : '—'}
+                      </td>
+                      <td className="px-3.5 py-3">
+                        {safeDoc ? (
+                          <a
+                            href={safeDoc}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-[#1C2F57] hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3 text-[#F08A1D]" />
+                            <span>Abrir Doc</span>
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">Sob demanda</span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossier(st)}
+                            title="Abrir Dossiê"
+                            className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(st)}
+                            title="Editar / Transferir"
+                            className="rounded-md border border-[#E2E8F0] p-1.5 text-[#475569] hover:bg-slate-100"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(st)}
+                            title="Remover estudante"
+                            className="rounded-md border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingSave)}
+        title={
+          editingStudent
+            ? 'Confirmar atualização / transferência de estudante?'
+            : 'Confirmar inclusão de estudante no Google Drive?'
+        }
+        description="O cadastro normalizado será gravado em base_estudantes.json no turno selecionado."
+        details={
+          pendingSave
+            ? [
+                `Estudante: ${pendingSave.nome_completo}`,
+                `Destino: ${anoLetivo} · ${pendingSave.turno} · ${pendingSave.turma}`,
+                syncDocOnSave
+                  ? 'Google Doc individual será criado/atualizado automaticamente.'
+                  : 'Somente atualização cadastral JSON.',
+              ]
+            : undefined
+        }
+        confirmLabel="Salvar no Drive"
+        isProcessing={isProcessing}
+        onCancel={() => setPendingSave(null)}
+        onConfirm={async () => {
+          if (!pendingSave) return;
+          setIsProcessing(true);
+          try {
+            await onSaveStudent(
+              pendingSave,
+              editingStudent || undefined,
+              syncDocOnSave
+            );
+            setPendingSave(null);
+            resetForm();
+          } finally {
+            setIsProcessing(false);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingBatchConfirm}
+        title={`Confirmar importação de ${importPreview.length} estudante(s)?`}
+        description="Etapa 1 grava imediatamente todos os registros no JSON do turno. Etapa 2 cria os Google Docs em lotes seguros de 5 alunos."
+        details={[
+          `Quantidade de registros validados: ${importPreview.length}`,
+          createDocsOnImport
+            ? 'Fila de lotes de 5 Google Docs iniciará logo após gravar a base JSON.'
+            : 'Os Google Docs serão criados sob demanda quando a ficha for aberta.',
+        ]}
+        confirmLabel="Gravar Base Agora"
+        isProcessing={isProcessing}
+        onCancel={() => setPendingBatchConfirm(false)}
+        onConfirm={async () => {
+          setIsProcessing(true);
+          try {
+            const now = new Date().toISOString();
+            const prepared: Student[] = importPreview.map((row) => ({
+              ...row,
+              student_id: generateUuid(),
+              created_at: now,
+              updated_at: now,
+            }));
+            const savedStudents = await onBatchSaveStudentsJson(prepared);
+            setPendingBatchConfirm(false);
+            setImportPreview([]);
+            if (createDocsOnImport && savedStudents.length > 0) {
+              startBatchQueue(savedStudents);
+            }
+          } catch (err) {
+            setImportError(
+              err instanceof Error ? err.message : 'Falha ao salvar base JSON.'
+            );
+          } finally {
+            setIsProcessing(false);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        variant="danger"
+        title="Confirmar remoção do estudante?"
+        description="O estudante será removido do cadastro ativo em base_estudantes.json neste turno/ano."
+        details={
+          pendingDelete
+            ? [
+                `Estudante: ${pendingDelete.nome_completo}`,
+                `Turma: ${pendingDelete.turma} (${pendingDelete.turno})`,
+              ]
+            : undefined
+        }
+        confirmLabel="Remover Estudante"
+        isProcessing={isProcessing}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={async () => {
+          if (!pendingDelete) return;
+          setIsProcessing(true);
+          try {
+            await onDeleteStudent(pendingDelete);
+            setPendingDelete(null);
+          } finally {
+            setIsProcessing(false);
+          }
+        }}
+      />
+    </div>
+  );
+};

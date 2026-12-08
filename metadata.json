@@ -1,0 +1,6 @@
+{
+  "name": "EEEM Dr. Silva Mello — Gestão Escolar",
+  "description": "Sistema Web de Gestão Escolar e Controle Disciplinar da EEEM Dr. Silva Mello (SEDU-ES), integrado ao Google Drive e Google Docs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,682 @@
+export type OfficialCalendarCategory =
+  | 'TRIMESTRE'
+  | 'FERIADO'
+  | 'FERIAS'
+  | 'RECESSO'
+  | 'PLANEJAMENTO'
+  | 'CONSELHO'
+  | 'RECUPERACAO'
+  | 'AVALIACAO'
+  | 'COMEMORATIVA';
+
+export interface OfficialCalendarEntry {
+  id: string;
+  titulo: string;
+  dataInicio: string; // YYYY-MM-DD
+  dataFim?: string; // YYYY-MM-DD
+  categoria: OfficialCalendarCategory;
+  detalhes: string;
+  publicoAlvo?: string;
+  referenciaLegal?: string;
+}
+
+export interface TrimestreInfo {
+  numero: string;
+  periodo: string;
+  diasLetivos: number;
+  inicio: string;
+  fim: string;
+}
+
+export const SEDU_2026_METADATA = {
+  titulo: 'SEDU — Calendário Escolar Ensino Regular 2026',
+  fundamentacaoLegal:
+    'Lei Federal nº 9.394/1996, Resolução CEE/ES nº 3.777/2014, Portaria SEDU nº 168-R/2020, Portaria SEDU nº 279-R/2021, Portaria SEDU nº 290-R, de 30/10/2025 (DOES de 31/10/2025).',
+  totalDiasLetivos: 202,
+  observacaoCargaHoraria:
+    'Dos 202 dias letivos previstos para o ensino regular, 01 (um) dia letivo poderá ser utilizado para feriado municipal, conforme calendários da EJA e Educação Profissional Técnica de nível médio.',
+  pdfPath: '/docs/Calendario_SEDU_2026_Regular.pdf',
+};
+
+export const SEDU_2026_TRIMESTRES: TrimestreInfo[] = [
+  {
+    numero: '1º Trimestre',
+    periodo: '04/02 a 14/05/2026',
+    diasLetivos: 65,
+    inicio: '2026-02-04',
+    fim: '2026-05-14',
+  },
+  {
+    numero: '2º Trimestre',
+    periodo: '18/05 a 03/09/2026',
+    diasLetivos: 71,
+    inicio: '2026-05-18',
+    fim: '2026-09-03',
+  },
+  {
+    numero: '3º Trimestre',
+    periodo: '08/09 a 15/12/2026',
+    diasLetivos: 66,
+    inicio: '2026-09-08',
+    fim: '2026-12-15',
+  },
+];
+
+export const SEDU_2026_OFICIAL: OfficialCalendarEntry[] = [
+  // TRIMESTRES LETIVOS (202 dias letivos)
+  {
+    id: 'sedu-2026-trim-1',
+    titulo: '1º Trimestre Letivo (65 dias letivos)',
+    dataInicio: '2026-02-04',
+    dataFim: '2026-05-14',
+    categoria: 'TRIMESTRE',
+    detalhes: 'Início das aulas em 04/02/2026 e encerramento do 1º Trimestre em 14/05/2026.',
+    referenciaLegal: 'Portaria SEDU nº 290-R/2025',
+  },
+  {
+    id: 'sedu-2026-trim-2',
+    titulo: '2º Trimestre Letivo (71 dias letivos)',
+    dataInicio: '2026-05-18',
+    dataFim: '2026-09-03',
+    categoria: 'TRIMESTRE',
+    detalhes: 'Período regular de aulas do 2º Trimestre conforme Calendário SEDU 2026.',
+    referenciaLegal: 'Portaria SEDU nº 290-R/2025',
+  },
+  {
+    id: 'sedu-2026-trim-3',
+    titulo: '3º Trimestre Letivo (66 dias letivos)',
+    dataInicio: '2026-09-08',
+    dataFim: '2026-12-15',
+    categoria: 'TRIMESTRE',
+    detalhes: 'Período regular de aulas do 3º Trimestre. Último dia letivo regular em 15/12/2026.',
+    referenciaLegal: 'Portaria SEDU nº 290-R/2025',
+  },
+
+  // FÉRIAS DOCENTES E RECESSOS ESCOLARES
+  {
+    id: 'sedu-2026-ferias-1',
+    titulo: 'Férias Docentes (30 dias)',
+    dataInicio: '2026-01-01',
+    dataFim: '2026-01-30',
+    categoria: 'FERIAS',
+    detalhes: 'Primeiro período oficial de férias dos profissionais do magistério.',
+  },
+  {
+    id: 'sedu-2026-ferias-2',
+    titulo: 'Férias Docentes de Meio de Ano (7 dias)',
+    dataInicio: '2026-07-13',
+    dataFim: '2026-07-19',
+    categoria: 'FERIAS',
+    detalhes: 'Segundo período oficial de férias docentes (07 dias).',
+  },
+  {
+    id: 'sedu-2026-ferias-3',
+    titulo: 'Férias Docentes de Fim de Ano (8 dias)',
+    dataInicio: '2026-12-24',
+    dataFim: '2026-12-31',
+    categoria: 'FERIAS',
+    detalhes: 'Terceiro período oficial de férias docentes (08 dias).',
+  },
+  {
+    id: 'sedu-2026-recesso-1',
+    titulo: 'Recesso Escolar (Pós-Corpus Christi)',
+    dataInicio: '2026-06-05',
+    categoria: 'RECESSO',
+    detalhes: 'Recesso escolar previsto na rede estadual SEDU-ES.',
+  },
+  {
+    id: 'sedu-2026-recesso-2',
+    titulo: 'Recesso Escolar (Semana do Professor)',
+    dataInicio: '2026-10-16',
+    categoria: 'RECESSO',
+    detalhes: 'Recesso escolar oficial após o Dia do Professor.',
+  },
+  {
+    id: 'sedu-2026-recesso-3',
+    titulo: 'Recesso Escolar de Dezembro',
+    dataInicio: '2026-12-23',
+    categoria: 'RECESSO',
+    detalhes: 'Recesso escolar após a aplicação e divulgação dos resultados do EER.',
+  },
+
+  // FERIADOS OFICIAIS 2026
+  {
+    id: 'sedu-2026-fer-01',
+    titulo: 'Confraternização Universal',
+    dataInicio: '2026-01-01',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-02',
+    titulo: 'Carnaval',
+    dataInicio: '2026-02-16',
+    dataFim: '2026-02-17',
+    categoria: 'FERIADO',
+    detalhes: 'Recesso / Feriado de Carnaval.',
+  },
+  {
+    id: 'sedu-2026-fer-03',
+    titulo: 'Quarta-feira de Cinzas',
+    dataInicio: '2026-02-18',
+    categoria: 'FERIADO',
+    detalhes: 'Cinzas (sem atividade letiva no calendário SEDU 2026).',
+  },
+  {
+    id: 'sedu-2026-fer-04',
+    titulo: 'Paixão de Cristo',
+    dataInicio: '2026-04-03',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional (Sexta-feira Santa).',
+  },
+  {
+    id: 'sedu-2026-fer-05',
+    titulo: 'Nossa Senhora da Penha',
+    dataInicio: '2026-04-13',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Estadual (Padroeira do Espírito Santo).',
+  },
+  {
+    id: 'sedu-2026-fer-06',
+    titulo: 'Tiradentes',
+    dataInicio: '2026-04-21',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-07',
+    titulo: 'Dia do Trabalho',
+    dataInicio: '2026-05-01',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-08',
+    titulo: 'Corpus Christi',
+    dataInicio: '2026-06-04',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado / Ponto Facultativo Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-09',
+    titulo: 'Independência do Brasil',
+    dataInicio: '2026-09-07',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-10',
+    titulo: 'Dia de Nossa Senhora Aparecida',
+    dataInicio: '2026-10-12',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-11',
+    titulo: 'Dia do Professor',
+    dataInicio: '2026-10-15',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Escolar (Dia do Professor).',
+  },
+  {
+    id: 'sedu-2026-fer-12',
+    titulo: 'Dia de Finados',
+    dataInicio: '2026-11-02',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-13',
+    titulo: 'Proclamação da República',
+    dataInicio: '2026-11-15',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-14',
+    titulo: 'Dia Nacional de Zumbi e da Consciência Negra',
+    dataInicio: '2026-11-20',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+  {
+    id: 'sedu-2026-fer-15',
+    titulo: 'Natal',
+    dataInicio: '2026-12-25',
+    categoria: 'FERIADO',
+    detalhes: 'Feriado Nacional.',
+  },
+
+  // JPP E FORMAÇÃO DOS PROFISSIONAIS DO MAGISTÉRIO (FPM)
+  {
+    id: 'sedu-2026-jpp-1',
+    titulo: 'JPP / FPM — 1º Trimestre',
+    dataInicio: '2026-02-02',
+    dataFim: '2026-02-03',
+    categoria: 'PLANEJAMENTO',
+    detalhes: 'Jornada de Planejamento Pedagógico e Formação dos Profissionais do Magistério.',
+  },
+  {
+    id: 'sedu-2026-fpm-diurno-1',
+    titulo: 'FPM Diurno — 1º Trimestre (EF Anos Finais e Ensino Médio)',
+    dataInicio: '2026-03-24',
+    dataFim: '2026-03-26',
+    categoria: 'PLANEJAMENTO',
+    detalhes: 'Formação dos Profissionais do Magistério (24/03, 25/03 e 26/03/2026).',
+  },
+  {
+    id: 'sedu-2026-fpm-diurno-2',
+    titulo: 'FPM Diurno — 2º Trimestre (EF Anos Finais e Ensino Médio)',
+    dataInicio: '2026-06-23',
+    dataFim: '2026-06-25',
+    categoria: 'PLANEJAMENTO',
+    detalhes: 'Formação dos Profissionais do Magistério (23/06, 24/06 e 25/06/2026).',
+  },
+  {
+    id: 'sedu-2026-jpp-2',
+    titulo: 'JPP / FPM — 2º Trimestre',
+    dataInicio: '2026-07-20',
+    categoria: 'PLANEJAMENTO',
+    detalhes: 'Jornada de Planejamento Pedagógico / FPM no retorno do meio de ano.',
+  },
+  {
+    id: 'sedu-2026-fpm-diurno-3',
+    titulo: 'FPM Diurno — 3º Trimestre (EF Anos Finais e Ensino Médio)',
+    dataInicio: '2026-09-22',
+    dataFim: '2026-09-24',
+    categoria: 'PLANEJAMENTO',
+    detalhes: 'Formação dos Profissionais do Magistério (22/09, 23/09 e 24/09/2026).',
+  },
+
+  // CONSELHOS DE CLASSE
+  {
+    id: 'sedu-2026-cca-1',
+    titulo: 'Conselho de Classe por Áreas de Conhecimento — 1º Trimestre',
+    dataInicio: '2026-05-12',
+    dataFim: '2026-05-14',
+    categoria: 'CONSELHO',
+    detalhes: 'Dia Letivo / Conselho de Classe por Área de Conhecimento (1º Trimestre).',
+  },
+  {
+    id: 'sedu-2026-cc-1',
+    titulo: 'Conselho de Classe Trimestral e JPP/CC — 1º Trimestre',
+    dataInicio: '2026-05-15',
+    categoria: 'CONSELHO',
+    detalhes: 'Conselho de Classe Trimestral e Jornada de Planejamento Pedagógico do 1º Trimestre.',
+  },
+  {
+    id: 'sedu-2026-cca-2',
+    titulo: 'Conselho de Classe por Áreas de Conhecimento — 2º Trimestre',
+    dataInicio: '2026-09-01',
+    dataFim: '2026-09-03',
+    categoria: 'CONSELHO',
+    detalhes: 'Dia Letivo / Conselho de Classe por Área de Conhecimento (2º Trimestre).',
+  },
+  {
+    id: 'sedu-2026-cc-2',
+    titulo: 'Conselho de Classe Trimestral e JPP/CC — 2º Trimestre',
+    dataInicio: '2026-09-04',
+    categoria: 'CONSELHO',
+    detalhes: 'Conselho de Classe Trimestral e Jornada de Planejamento Pedagógico do 2º Trimestre.',
+  },
+  {
+    id: 'sedu-2026-cca-3',
+    titulo: 'Conselho de Classe por Áreas de Conhecimento — 3º Trimestre',
+    dataInicio: '2026-12-08',
+    dataFim: '2026-12-10',
+    categoria: 'CONSELHO',
+    detalhes: 'Dia Letivo / Conselho de Classe por Área de Conhecimento (3º Trimestre).',
+  },
+  {
+    id: 'sedu-2026-cc-3',
+    titulo: 'Conselho de Classe Trimestral — 3º Trimestre',
+    dataInicio: '2026-12-16',
+    categoria: 'CONSELHO',
+    detalhes: 'Conselho de Classe Trimestral do 3º Trimestre.',
+  },
+  {
+    id: 'sedu-2026-ccf',
+    titulo: 'Conselho de Classe Final e Divulgação dos Resultados Finais (DRF)',
+    dataInicio: '2026-12-21',
+    categoria: 'CONSELHO',
+    detalhes: 'Conselho de Classe Final, Avaliação Final do Ano Letivo e DRF.',
+  },
+
+  // RECUPERAÇÃO, RECLASSIFICAÇÃO E EER
+  {
+    id: 'sedu-2026-reclassificacao',
+    titulo: 'Reclassificação (Alunos retidos em 2025 em até 03 componentes)',
+    dataInicio: '2026-02-23',
+    dataFim: '2026-02-27',
+    categoria: 'RECUPERACAO',
+    detalhes: 'Processo oficial de reclassificação para estudantes retidos em 2025.',
+  },
+  {
+    id: 'sedu-2026-rec-paralela',
+    titulo: 'Recuperação Paralela',
+    dataInicio: '2026-03-01',
+    dataFim: '2026-12-15',
+    categoria: 'RECUPERACAO',
+    detalhes: 'Recuperação paralela contínua de março a dezembro de 2026.',
+  },
+  {
+    id: 'sedu-2026-rec-1',
+    titulo: 'Recuperação Trimestral — 1º Trimestre',
+    dataInicio: '2026-05-18',
+    dataFim: '2026-05-22',
+    categoria: 'RECUPERACAO',
+    detalhes: 'Período oficial de Recuperação Trimestral referente ao 1º trimestre.',
+  },
+  {
+    id: 'sedu-2026-rec-2',
+    titulo: 'Recuperação Trimestral — 2º Trimestre',
+    dataInicio: '2026-09-08',
+    dataFim: '2026-09-14',
+    categoria: 'RECUPERACAO',
+    detalhes: 'Período oficial de Recuperação Trimestral referente ao 2º trimestre.',
+  },
+  {
+    id: 'sedu-2026-rec-final',
+    titulo: 'Recuperação Final',
+    dataInicio: '2026-12-17',
+    dataFim: '2026-12-18',
+    categoria: 'RECUPERACAO',
+    detalhes: 'Aplicação da Recuperação Final do ano letivo de 2026.',
+  },
+  {
+    id: 'sedu-2026-eer',
+    titulo: 'Estudos Especiais de Recuperação (EER) — Prova e Divulgação',
+    dataInicio: '2026-12-22',
+    categoria: 'RECUPERACAO',
+    detalhes:
+      'Aplicação da prova dos Estudos Especiais de Recuperação (EER) e divulgação dos resultados finais após EER (distribuição após resultados do 2º trimestre).',
+  },
+
+  // AVALIAÇÕES OFICIAIS SEDU
+  {
+    id: 'sedu-2026-av-socioemocional',
+    titulo: 'Autoavaliação Socioemocional',
+    dataInicio: '2026-02-09',
+    dataFim: '2026-02-20',
+    categoria: 'AVALIACAO',
+    detalhes: 'Aplicação da Autoavaliação Socioemocional na rede estadual.',
+    publicoAlvo: 'Estudantes do 8º ano do EF à 3ª série do EM',
+  },
+  {
+    id: 'sedu-2026-av-diagnostica',
+    titulo: 'Avaliação Diagnóstica 2026',
+    dataInicio: '2026-02-23',
+    dataFim: '2026-03-06',
+    categoria: 'AVALIACAO',
+    detalhes: 'Período de aplicação da Avaliação Diagnóstica 2026.',
+    publicoAlvo: 'Estudantes do 3º ano do EF à 3ª série do EM',
+  },
+  {
+    id: 'sedu-2026-ama-1',
+    titulo: 'AMA — Avaliação de Monitoramento da Aprendizagem (1ª Edição)',
+    dataInicio: '2026-04-07',
+    dataFim: '2026-04-08',
+    categoria: 'AVALIACAO',
+    detalhes: '1ª Edição da AMA 2026.',
+    publicoAlvo: 'Estudantes do 4º, 5º, 8º e 9º ano do EF e 1ª, 2ª e 3ª séries do EM',
+  },
+  {
+    id: 'sedu-2026-ama-2',
+    titulo: 'AMA — Avaliação de Monitoramento da Aprendizagem (2ª Edição)',
+    dataInicio: '2026-06-30',
+    dataFim: '2026-07-01',
+    categoria: 'AVALIACAO',
+    detalhes: '2ª Edição da AMA 2026.',
+    publicoAlvo: 'Estudantes do 4º, 5º, 8º e 9º ano do EF e 1ª, 2ª e 3ª séries do EM',
+  },
+  {
+    id: 'sedu-2026-av-fluencia',
+    titulo: 'Avaliação da Fluência em Leitura',
+    dataInicio: '2026-08-03',
+    dataFim: '2026-08-12',
+    categoria: 'AVALIACAO',
+    detalhes: 'Período oficial da Avaliação da Fluência em Leitura.',
+    publicoAlvo: 'Estudantes do 2º ano do EF',
+  },
+  {
+    id: 'sedu-2026-ama-3',
+    titulo: 'AMA — Avaliação de Monitoramento da Aprendizagem (3ª Edição)',
+    dataInicio: '2026-09-29',
+    dataFim: '2026-09-30',
+    categoria: 'AVALIACAO',
+    detalhes: '3ª Edição da AMA 2026.',
+    publicoAlvo: 'Estudantes do 4º, 5º, 8º e 9º ano do EF e 1ª, 2ª e 3ª séries do EM',
+  },
+  {
+    id: 'sedu-2026-paebes',
+    titulo: 'PAEBES / PAEBES ALFA 2026',
+    dataInicio: '2026-10-26',
+    dataFim: '2026-11-13',
+    categoria: 'AVALIACAO',
+    detalhes: 'Programa de Avaliação da Educação Básica do Espírito Santo.',
+    publicoAlvo: 'Estudantes do 2º, 5º, 9º ano do EF e 3ª série do EM',
+  },
+
+  // DATAS COMEMORATIVAS E SEMANAS TEMÁTICAS (VERSO DO CALENDÁRIO)
+  {
+    id: 'sedu-2026-com-01',
+    titulo: 'Semana Escolar de Combate à Violência Contra a Mulher',
+    dataInicio: '2026-03-02',
+    dataFim: '2026-03-06',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Interface pedagógica obrigatória.',
+    referenciaLegal: 'Lei nº 14.164/2021',
+  },
+  {
+    id: 'sedu-2026-com-02',
+    titulo: 'Dia Internacional da Mulher',
+    dataInicio: '2026-03-08',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+  },
+  {
+    id: 'sedu-2026-com-03',
+    titulo: 'Semana de Valorização de Mulheres que Fizeram História',
+    dataInicio: '2026-03-09',
+    dataFim: '2026-03-13',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Semana temática com atividades pedagógicas.',
+    referenciaLegal: 'Lei nº 14.986/2024',
+  },
+  {
+    id: 'sedu-2026-com-04',
+    titulo: 'Dia da Conscientização contra o Bullying',
+    dataInicio: '2026-04-07',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Mobilização escolar de prevenção e combate ao bullying.',
+  },
+  {
+    id: 'sedu-2026-com-05',
+    titulo: 'Dia dos Povos Indígenas',
+    dataInicio: '2026-04-19',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+    referenciaLegal: 'Lei nº 14.402/2022',
+  },
+  {
+    id: 'sedu-2026-com-06',
+    titulo: 'Descobrimento do Brasil',
+    dataInicio: '2026-04-22',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+  },
+  {
+    id: 'sedu-2026-com-07',
+    titulo: 'Dia Nacional da Família na Escola',
+    dataInicio: '2026-04-24',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+  },
+  {
+    id: 'sedu-2026-com-08',
+    titulo: 'Dia Estadual da Promoção de Igualdade Racial',
+    dataInicio: '2026-05-13',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Ações educativas antirracistas e de igualdade racial.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-09',
+    titulo: 'Dia do Pedagogo',
+    dataInicio: '2026-05-20',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa de interesse público.',
+    referenciaLegal: 'Lei Federal nº 13.083/2015',
+  },
+  {
+    id: 'sedu-2026-com-10',
+    titulo: 'Colonização do Solo Espírito-santense',
+    dataInicio: '2026-05-23',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa estadual com interface pedagógica.',
+  },
+  {
+    id: 'sedu-2026-com-11',
+    titulo: 'Semana Estadual do Meio Ambiente',
+    dataInicio: '2026-06-08',
+    dataFim: '2026-06-12',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Semana temática socioambiental.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-12',
+    titulo: 'Semana da Sensibilização e Defesa da Educação Inclusiva',
+    dataInicio: '2026-06-22',
+    dataFim: '2026-06-26',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Defesa da educação inclusiva de alunos com necessidades educacionais especiais.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-13',
+    titulo: 'Dia Estadual de Funcionário de Escola',
+    dataInicio: '2026-08-10',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa de interesse público.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-14',
+    titulo: 'Dia do Estudante',
+    dataInicio: '2026-08-11',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-15',
+    titulo: 'Dia D da Tecnologia',
+    dataInicio: '2026-08-14',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+  },
+  {
+    id: 'sedu-2026-com-16',
+    titulo: 'Semana de Debates e Conscientização sobre Educação Sexual',
+    dataInicio: '2026-08-31',
+    dataFim: '2026-09-04',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Debates e conscientização nas redes públicas de ensino do ES.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-17',
+    titulo: 'Mês da Educação Especial na Perspectiva Inclusiva',
+    dataInicio: '2026-09-01',
+    dataFim: '2026-09-30',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Setembro — Mês da Educação Especial na Perspectiva Inclusiva.',
+  },
+  {
+    id: 'sedu-2026-com-18',
+    titulo: 'Semana Estadual de Combate ao Extermínio de Jovens',
+    dataInicio: '2026-09-21',
+    dataFim: '2026-09-25',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Semana temática de interface pedagógica e proteção juvenil.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-19',
+    titulo: 'Semana Estadual de Segurança nas Escolas',
+    dataInicio: '2026-10-05',
+    dataFim: '2026-10-09',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Prevenção e cultura de paz nas escolas.',
+    referenciaLegal: 'Lei nº 11.074/2019',
+  },
+  {
+    id: 'sedu-2026-com-20',
+    titulo: 'Dia Nacional de Segurança e de Saúde nas Escolas',
+    dataInicio: '2026-10-10',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa com interface pedagógica.',
+    referenciaLegal: 'Lei nº 12.645/2012',
+  },
+  {
+    id: 'sedu-2026-com-21',
+    titulo: 'Dia Estadual da Leitura',
+    dataInicio: '2026-10-12',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Incentivo à leitura nas unidades escolares.',
+    referenciaLegal: 'Lei nº 11.074/2019',
+  },
+  {
+    id: 'sedu-2026-com-22',
+    titulo: 'Semana Estadual do Livro e de Incentivo à Leitura',
+    dataInicio: '2026-10-19',
+    dataFim: '2026-10-23',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Atividades literárias e incentivo à leitura.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-23',
+    titulo: 'Semana Global de Alfabetização Midiática e Informacional',
+    dataInicio: '2026-10-26',
+    dataFim: '2026-10-30',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Educação midiática e uso crítico da informação.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-24',
+    titulo: 'Semana Cultural Interescolar',
+    dataInicio: '2026-10-26',
+    dataFim: '2026-10-30',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Integração cultural interescolar.',
+    referenciaLegal: 'Lei nº 14.988/2024',
+  },
+  {
+    id: 'sedu-2026-com-25',
+    titulo: 'Dia do Diretor Escolar',
+    dataInicio: '2026-11-12',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Data comemorativa de interesse público.',
+  },
+  {
+    id: 'sedu-2026-com-26',
+    titulo: 'Semana Estadual da Consciência Negra',
+    dataInicio: '2026-11-16',
+    dataFim: '2026-11-20',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Semana temática de valorização afro-brasileira e igualdade racial.',
+    referenciaLegal: 'Lei Estadual nº 11.212/2020',
+  },
+  {
+    id: 'sedu-2026-com-27',
+    titulo: 'Semana Estadual dos Direitos Humanos',
+    dataInicio: '2026-12-07',
+    dataFim: '2026-12-11',
+    categoria: 'COMEMORATIVA',
+    detalhes: 'Ações educativas sobre direitos humanos e cidadania.',
+    referenciaLegal: 'Leis Estaduais nº 5.255/1996 e nº 11.212/2020',
+  },
+];
