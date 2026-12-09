@@ -122,6 +122,14 @@ export interface StudentContact {
   parentesco: string;
 }
 
+export interface HistoricoAnoAnterior {
+  atosLeves: number;
+  atosGraves: number;
+  atosInfracionais: number;
+  suspensoes: string;
+  observacoes?: string;
+}
+
 export interface Student {
   student_id: string;
   id_seges?: string;
@@ -139,6 +147,7 @@ export interface Student {
   foto_url: string;
   foto_drive_id?: string;
   historico_2025?: string;
+  historico_ano_anterior?: HistoricoAnoAnterior;
   acompanhamentos?: AcompanhamentoSetorial[];
   google_doc_id?: string;
   google_doc_url?: string;

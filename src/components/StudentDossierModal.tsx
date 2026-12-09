@@ -16,6 +16,7 @@ import {
 import {
   AcompanhamentoSetorial,
   AlertResetLog,
+  HistoricoAnoAnterior,
   Occurrence,
   Student,
 } from '../types/school';
@@ -35,6 +36,18 @@ const SETOR_TAG_STYLES: Record<AcompanhamentoSetorial, string> = {
 
 const ALL_SETORES: AcompanhamentoSetorial[] = ['APOIE', 'AEE', 'PEDAGÓGICO'];
 
+function buildInitialHistorico(student: Student): HistoricoAnoAnterior {
+  const h = student.historico_ano_anterior;
+  return {
+    atosLeves: typeof h?.atosLeves === 'number' ? Math.max(0, h.atosLeves) : 0,
+    atosGraves: typeof h?.atosGraves === 'number' ? Math.max(0, h.atosGraves) : 0,
+    atosInfracionais:
+      typeof h?.atosInfracionais === 'number' ? Math.max(0, h.atosInfracionais) : 0,
+    suspensoes: h?.suspensoes || '',
+    observacoes: h?.observacoes ?? student.historico_2025 ?? '',
+  };
+}
+
 interface StudentDossierModalProps {
   student: Student | null;
   accessToken: string | null;
@@ -51,7 +64,10 @@ interface StudentDossierModalProps {
     next: AcompanhamentoSetorial[]
   ) => Promise<void>;
   onSyncDoc: (student: Student) => Promise<void>;
-  onSaveHistory2025: (student: Student, historyText: string) => Promise<void>;
+  onSaveHistoryAnoAnterior: (
+    student: Student,
+    historico: HistoricoAnoAnterior
+  ) => Promise<void>;
   onOpenResetAlert?: (student: Student) => void;
   onClose: () => void;
 }
@@ -69,43 +85,53 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   canManageAcompanhamentos = false,
   onUpdateAcompanhamentos,
   onSyncDoc,
-  onSaveHistory2025,
+  onSaveHistoryAnoAnterior,
   onOpenResetAlert,
   onClose,
 }) => {
   const [isUpdatingSector, setIsUpdatingSector] = useState(false);
-  const [historyDraft, setHistoryDraft] = useState('');
+  const [historyDraft, setHistoryDraft] = useState<HistoricoAnoAnterior>({
+    atosLeves: 0,
+    atosGraves: 0,
+    atosInfracionais: 0,
+    suspensoes: '',
+    observacoes: '',
+  });
   const [saveState, setSaveState] = useState<
     'idle' | 'pending' | 'saving' | 'saved' | 'error'
   >('idle');
   const [saveErrorMsg, setSaveErrorMsg] = useState<string>('');
-  const lastSavedRef = useRef<string>('');
+  const lastSavedKeyRef = useRef<string>('');
   const studentIdRef = useRef<string>('');
 
   useEffect(() => {
-    if (!student) return;
+    if (!student) {
+      studentIdRef.current = '';
+      return;
+    }
     if (studentIdRef.current !== student.student_id) {
       studentIdRef.current = student.student_id;
-      const initialText = student.historico_2025 || '';
-      setHistoryDraft(initialText);
-      lastSavedRef.current = initialText;
+      const initial = buildInitialHistorico(student);
+      setHistoryDraft(initial);
+      lastSavedKeyRef.current = JSON.stringify(initial);
       setSaveState('idle');
       setSaveErrorMsg('');
     }
   }, [student]);
 
-  // Auto-save com debounce de 1,5s após parar de digitar
+  // Auto-save com debounce de 1,5s após alteração dos campos
   useEffect(() => {
     if (!student) return;
-    if (historyDraft === lastSavedRef.current) return;
+    const draftKey = JSON.stringify(historyDraft);
+    if (draftKey === lastSavedKeyRef.current) return;
 
     setSaveState('pending');
     const timer = setTimeout(async () => {
       setSaveState('saving');
       setSaveErrorMsg('');
       try {
-        await onSaveHistory2025(student, historyDraft);
-        lastSavedRef.current = historyDraft;
+        await onSaveHistoryAnoAnterior(student, historyDraft);
+        lastSavedKeyRef.current = draftKey;
         setSaveState('saved');
       } catch (err) {
         setSaveState('error');
@@ -116,16 +142,17 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
     }, 1500);
 
     return () => clearTimeout(timer);
-  }, [historyDraft, student, onSaveHistory2025]);
+  }, [historyDraft, student, onSaveHistoryAnoAnterior]);
 
   if (!student) return null;
 
   const handleManualSaveHistory = async () => {
     setSaveState('saving');
     setSaveErrorMsg('');
+    const draftKey = JSON.stringify(historyDraft);
     try {
-      await onSaveHistory2025(student, historyDraft);
-      lastSavedRef.current = historyDraft;
+      await onSaveHistoryAnoAnterior(student, historyDraft);
+      lastSavedKeyRef.current = draftKey;
       setSaveState('saved');
     } catch (err) {
       setSaveState('error');
@@ -382,14 +409,12 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
             </div>
           </div>
 
-          {/* Bloco 2: Histórico Disciplinar / Acompanhamento 2025 Editável com Auto-Save */}
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+          {/* Bloco 2: Histórico Disciplinar do Ano Anterior (Manual + Tabela Google Docs) */}
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-[#1C2F57]">
                 <FileText className="h-4 w-4 text-[#F08A1D]" />
-                <span>
-                  Histórico Disciplinar / Acompanhamento do Ano Anterior (2025)
-                </span>
+                <span>Histórico Disciplinar do Ano Anterior</span>
               </div>
 
               <div className="flex items-center gap-3">
@@ -428,13 +453,97 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
               </div>
             </div>
 
-            <textarea
-              rows={4}
-              value={historyDraft}
-              onChange={(e) => setHistoryDraft(e.target.value)}
-              placeholder="Registre aqui ocorrências anteriores, acompanhamentos psicopedagógicos, termos de compromisso ou encaminhamentos realizados em 2025. O conteúdo é salvo automaticamente após 1,5s e sincronizado no Google Doc."
-              className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5 text-xs leading-relaxed text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
-            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                  Número de atos disciplinares leves
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={historyDraft.atosLeves}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setHistoryDraft((prev) => ({
+                      ...prev,
+                      atosLeves: Number.isNaN(parsed) ? 0 : Math.max(0, parsed),
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold tabular-nums text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                  Número de atos disciplinares graves
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={historyDraft.atosGraves}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setHistoryDraft((prev) => ({
+                      ...prev,
+                      atosGraves: Number.isNaN(parsed) ? 0 : Math.max(0, parsed),
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold tabular-nums text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                  Número de atos infracionais
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={historyDraft.atosInfracionais}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setHistoryDraft((prev) => ({
+                      ...prev,
+                      atosInfracionais: Number.isNaN(parsed) ? 0 : Math.max(0, parsed),
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold tabular-nums text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                Identificação das suspensões
+              </label>
+              <textarea
+                rows={2}
+                value={historyDraft.suspensoes}
+                onChange={(e) =>
+                  setHistoryDraft((prev) => ({ ...prev, suspensoes: e.target.value }))
+                }
+                placeholder="Informe datas, motivos ou períodos de suspensões no ano anterior (ou deixe em branco se não houver)."
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs leading-relaxed text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                Observações complementares do ano anterior (opcional)
+              </label>
+              <textarea
+                rows={2}
+                value={historyDraft.observacoes || ''}
+                onChange={(e) =>
+                  setHistoryDraft((prev) => ({ ...prev, observacoes: e.target.value }))
+                }
+                placeholder="Anotações adicionais sobre termos de compromisso ou histórico do ano anterior. Sincronizado automaticamente na tabela do Google Doc."
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs leading-relaxed text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+              />
+            </div>
           </div>
 
           {/* Bloco 3: Ocorrências Cronológicas */}

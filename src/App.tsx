@@ -10,6 +10,7 @@ import {
   DEFAULT_USER_PERMISSIONS,
   DriveWorkspaceContext,
   FULL_ADMIN_PERMISSIONS,
+  HistoricoAnoAnterior,
   Occurrence,
   SpaceReservation,
   Student,
@@ -787,15 +788,27 @@ export default function App() {
     }
   };
 
-  const handleSaveHistory2025 = async (student: Student, historyText: string) => {
+  const handleSaveHistoryAnoAnterior = async (
+    student: Student,
+    historico: HistoricoAnoAnterior
+  ) => {
     if (!session || !driveCtx) return;
     const shiftKey = `${anoLetivo}_${student.turno}`;
     const shiftIds = driveCtx.shiftIds[shiftKey];
     if (!shiftIds) return;
 
+    const cleanHistorico: HistoricoAnoAnterior = {
+      atosLeves: Math.max(0, Math.floor(historico.atosLeves || 0)),
+      atosGraves: Math.max(0, Math.floor(historico.atosGraves || 0)),
+      atosInfracionais: Math.max(0, Math.floor(historico.atosInfracionais || 0)),
+      suspensoes: historico.suspensoes || '',
+      observacoes: historico.observacoes || '',
+    };
+
     const studentWithHistory: Student = {
       ...student,
-      historico_2025: historyText,
+      historico_ano_anterior: cleanHistorico,
+      historico_2025: cleanHistorico.observacoes ?? student.historico_2025,
       updated_at: new Date().toISOString(),
     };
 
@@ -1810,7 +1823,7 @@ export default function App() {
         }
         onUpdateAcompanhamentos={handleUpdateStudentAcompanhamentos}
         onSyncDoc={handleManualDocSync}
-        onSaveHistory2025={handleSaveHistory2025}
+        onSaveHistoryAnoAnterior={handleSaveHistoryAnoAnterior}
         onOpenResetAlert={() => {
           setDossierStudent(null);
           setActiveModule('alertas');

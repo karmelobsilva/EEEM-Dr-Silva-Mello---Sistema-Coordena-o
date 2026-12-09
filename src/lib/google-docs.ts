@@ -211,12 +211,11 @@ function findMarkerIndex(doc: DocsDocument, marker: string): number | null {
 
 /**
  * Insere o cabeçalho institucional duplo (Brasão Silva Mello à esquerda,
- * texto oficial ao centro e Selo Escola do Futuro à direita).
+ * texto oficial ao centro e Selo Escola do Futuro à direita) em tabela sem bordas de 3 colunas.
  */
 async function insertDualInstitutionalHeader(
   accessToken: string,
-  docId: string,
-  anoLetivo: string
+  docId: string
 ): Promise<void> {
   const docRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
   const doc = (await docRes.json()) as DocsDocument;
@@ -257,25 +256,23 @@ async function insertDualInstitutionalHeader(
   const cells = row?.tableCells || [];
   if (!headerTableEl?.startIndex || cells.length < 3) return;
 
-  const leftStart = cells[0].content?.[0]?.startIndex;
   const centerStart = cells[1].content?.[0]?.startIndex;
-  const rightStart = cells[2].content?.[0]?.startIndex;
 
   const centerText =
     `GOVERNO DO ESTADO DO ESPÍRITO SANTO\n` +
     `SECRETARIA DE ESTADO DA EDUCAÇÃO — SEDU\n` +
-    `EEEM DR. SILVA MELLO — PROGRAMA ESCOLA DO FUTURO\n` +
-    `FICHA INDIVIDUAL DE ACOMPANHAMENTO DISCIPLINAR (${anoLetivo})`;
+    `EEEM DR. SILVA MELLO\n` +
+    `FICHA INDIVIDUAL DE ACOMPANHAMENTO DISCIPLINAR`;
 
   const requests: Array<Record<string, unknown>> = [];
 
-  // Larguras das colunas do cabeçalho (esquerda 82pt, centro 300pt, direita 82pt)
+  // Larguras das colunas do cabeçalho (esquerda 78pt, centro 312pt, direita 78pt)
   requests.push(
     {
       updateTableColumnProperties: {
         tableStartLocation: { index: headerTableEl.startIndex },
         columnIndices: [0],
-        tableColumnProperties: { width: { magnitude: 82, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
+        tableColumnProperties: { width: { magnitude: 78, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
         fields: 'width,widthType',
       },
     },
@@ -283,7 +280,7 @@ async function insertDualInstitutionalHeader(
       updateTableColumnProperties: {
         tableStartLocation: { index: headerTableEl.startIndex },
         columnIndices: [1],
-        tableColumnProperties: { width: { magnitude: 300, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
+        tableColumnProperties: { width: { magnitude: 312, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
         fields: 'width,widthType',
       },
     },
@@ -291,21 +288,16 @@ async function insertDualInstitutionalHeader(
       updateTableColumnProperties: {
         tableStartLocation: { index: headerTableEl.startIndex },
         columnIndices: [2],
-        tableColumnProperties: { width: { magnitude: 82, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
+        tableColumnProperties: { width: { magnitude: 78, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
         fields: 'width,widthType',
       },
     }
   );
 
-  // Bordas limpas e discretas no cabeçalho (linha inferior azul marinho, demais invisíveis)
+  // Tabela estritamente sem bordas
   const invisibleBorder = {
     color: { color: { rgbColor: { red: 1, green: 1, blue: 1 } } },
     width: { magnitude: 0, unit: 'PT' },
-    dashStyle: 'SOLID',
-  };
-  const bottomBorder = {
-    color: { color: { rgbColor: { red: 0.11, green: 0.184, blue: 0.341 } } },
-    width: { magnitude: 1.5, unit: 'PT' },
     dashStyle: 'SOLID',
   };
   requests.push({
@@ -323,14 +315,18 @@ async function insertDualInstitutionalHeader(
         borderTop: invisibleBorder,
         borderLeft: invisibleBorder,
         borderRight: invisibleBorder,
-        borderBottom: bottomBorder,
+        borderBottom: invisibleBorder,
         contentAlignment: 'MIDDLE',
+        paddingTop: { magnitude: 2, unit: 'PT' },
+        paddingBottom: { magnitude: 2, unit: 'PT' },
+        paddingLeft: { magnitude: 4, unit: 'PT' },
+        paddingRight: { magnitude: 4, unit: 'PT' },
       },
-      fields: 'borderTop,borderLeft,borderRight,borderBottom,contentAlignment',
+      fields:
+        'borderTop,borderLeft,borderRight,borderBottom,contentAlignment,paddingTop,paddingBottom,paddingLeft,paddingRight',
     },
   });
 
-  // Insere textos em ordem decrescente de índice (direita -> centro -> esquerda)
   if (typeof centerStart === 'number') {
     requests.push(
       {
@@ -342,8 +338,13 @@ async function insertDualInstitutionalHeader(
       {
         updateParagraphStyle: {
           range: { startIndex: centerStart, endIndex: centerStart + centerText.length },
-          paragraphStyle: { alignment: 'CENTER', spaceBelow: { magnitude: 2, unit: 'PT' } },
-          fields: 'alignment,spaceBelow',
+          paragraphStyle: {
+            alignment: 'CENTER',
+            lineSpacing: 115,
+            spaceBefore: { magnitude: 0, unit: 'PT' },
+            spaceBelow: { magnitude: 1, unit: 'PT' },
+          },
+          fields: 'alignment,lineSpacing,spaceBefore,spaceBelow',
         },
       },
       {
@@ -366,51 +367,62 @@ async function insertDualInstitutionalHeader(
     body: JSON.stringify({ requests }),
   });
 
-  // Insere os logotipos oficiais via HTTPS público (não bloqueante se o ambiente estiver offline/localhost)
+  // Re-lê o documento após inserir o texto central para obter índices exatos e evitar sobreposição do logo direito
   if (typeof window !== 'undefined' && window.location.origin.startsWith('https://')) {
     const rightImgUrl = `${window.location.origin}/images/logo-escola-do-futuro.png`;
     const leftImgUrl = `${window.location.origin}/images/logo-silva-mello.png`;
 
     try {
+      const refreshedRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
+      const refreshedDoc = (await refreshedRes.json()) as DocsDocument;
+      const refreshedTableEl = (refreshedDoc.body?.content || []).find(
+        (el) => el.table && typeof el.startIndex === 'number' && el.startIndex >= markerStart - 1
+      );
+      const refreshedCells = refreshedTableEl?.table?.tableRows?.[0]?.tableCells || [];
+      if (refreshedCells.length < 3) return;
+
+      const freshLeftStart = refreshedCells[0].content?.[0]?.startIndex;
+      const freshRightStart = refreshedCells[2].content?.[0]?.startIndex;
+
       const imgRequests: Array<Record<string, unknown>> = [];
-      // Ordem decrescente (direita antes da esquerda) para preservar índices
-      if (typeof rightStart === 'number') {
+      // Ordem decrescente (célula direita antes da célula esquerda) com índices atualizados
+      if (typeof freshRightStart === 'number') {
         imgRequests.push(
           {
             updateParagraphStyle: {
-              range: { startIndex: rightStart, endIndex: rightStart + 1 },
+              range: { startIndex: freshRightStart, endIndex: freshRightStart + 1 },
               paragraphStyle: { alignment: 'CENTER' },
               fields: 'alignment',
             },
           },
           {
             insertInlineImage: {
-              location: { index: rightStart },
+              location: { index: freshRightStart },
               uri: rightImgUrl,
               objectSize: {
-                height: { magnitude: 54, unit: 'PT' },
-                width: { magnitude: 54, unit: 'PT' },
+                height: { magnitude: 52, unit: 'PT' },
+                width: { magnitude: 52, unit: 'PT' },
               },
             },
           }
         );
       }
-      if (typeof leftStart === 'number') {
+      if (typeof freshLeftStart === 'number') {
         imgRequests.push(
           {
             updateParagraphStyle: {
-              range: { startIndex: leftStart, endIndex: leftStart + 1 },
+              range: { startIndex: freshLeftStart, endIndex: freshLeftStart + 1 },
               paragraphStyle: { alignment: 'CENTER' },
               fields: 'alignment',
             },
           },
           {
             insertInlineImage: {
-              location: { index: leftStart },
+              location: { index: freshLeftStart },
               uri: leftImgUrl,
               objectSize: {
-                height: { magnitude: 58, unit: 'PT' },
-                width: { magnitude: 52, unit: 'PT' },
+                height: { magnitude: 56, unit: 'PT' },
+                width: { magnitude: 50, unit: 'PT' },
               },
             },
           }
@@ -427,6 +439,224 @@ async function insertDualInstitutionalHeader(
       // Fallback não bloqueante caso a URL de imagem esteja inacessível ao servidor do Google Docs
     }
   }
+}
+
+/**
+ * Insere tabela estruturada com o Histórico Disciplinar do Ano Anterior
+ * imediatamente abaixo da identificação do estudante.
+ */
+async function insertPreviousYearTable(
+  accessToken: string,
+  docId: string,
+  student: Student
+): Promise<void> {
+  const docRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
+  const doc = (await docRes.json()) as DocsDocument;
+  const marker = '[[TABELA_HISTORICO_ANTERIOR]]';
+  const markerStart = findMarkerIndex(doc, marker);
+  if (markerStart === null) return;
+
+  await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}:batchUpdate`, accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requests: [
+        {
+          deleteContentRange: {
+            range: {
+              startIndex: markerStart,
+              endIndex: markerStart + marker.length,
+            },
+          },
+        },
+        {
+          insertTable: {
+            rows: 5,
+            columns: 2,
+            location: { index: markerStart },
+          },
+        },
+      ],
+    }),
+  });
+
+  const updatedRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
+  const updatedDoc = (await updatedRes.json()) as DocsDocument;
+  const tableEl = (updatedDoc.body?.content || []).find(
+    (el) => el.table && typeof el.startIndex === 'number' && el.startIndex >= markerStart - 1
+  );
+  const tableRows = tableEl?.table?.tableRows || [];
+  if (!tableEl?.startIndex || tableRows.length < 5) return;
+
+  const hist = student.historico_ano_anterior;
+  const atosLeves = hist ? String(Math.max(0, Math.floor(hist.atosLeves || 0))) : '0';
+  const atosGraves = hist ? String(Math.max(0, Math.floor(hist.atosGraves || 0))) : '0';
+  const atosInfracionais = hist
+    ? String(Math.max(0, Math.floor(hist.atosInfracionais || 0)))
+    : '0';
+  const suspensoes =
+    hist?.suspensoes && hist.suspensoes.trim()
+      ? hist.suspensoes.trim()
+      : 'Nenhuma suspensão registrada';
+
+  const matrix: Array<[string, string]> = [
+    ['Indicador Disciplinar (Ano Anterior)', 'Registro'],
+    ['Número de atos disciplinares leves', atosLeves],
+    ['Número de atos disciplinares graves', atosGraves],
+    ['Número de atos infracionais', atosInfracionais],
+    ['Identificação das suspensões', suspensoes],
+  ];
+
+  const requests: Array<Record<string, unknown>> = [];
+
+  // Larguras das colunas (esquerda 260pt, direita 208pt)
+  requests.push(
+    {
+      updateTableColumnProperties: {
+        tableStartLocation: { index: tableEl.startIndex },
+        columnIndices: [0],
+        tableColumnProperties: { width: { magnitude: 260, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
+        fields: 'width,widthType',
+      },
+    },
+    {
+      updateTableColumnProperties: {
+        tableStartLocation: { index: tableEl.startIndex },
+        columnIndices: [1],
+        tableColumnProperties: { width: { magnitude: 208, unit: 'PT' }, widthType: 'FIXED_WIDTH' },
+        fields: 'width,widthType',
+      },
+    }
+  );
+
+  const borderStyle = {
+    color: { color: { rgbColor: { red: 0.8, green: 0.84, blue: 0.88 } } },
+    width: { magnitude: 0.75, unit: 'PT' },
+    dashStyle: 'SOLID',
+  };
+
+  // Estilo geral das células
+  requests.push({
+    updateTableCellStyle: {
+      tableRange: {
+        tableCellLocation: {
+          tableStartLocation: { index: tableEl.startIndex },
+          rowIndex: 0,
+          columnIndex: 0,
+        },
+        rowSpan: 5,
+        columnSpan: 2,
+      },
+      tableCellStyle: {
+        borderTop: borderStyle,
+        borderBottom: borderStyle,
+        borderLeft: borderStyle,
+        borderRight: borderStyle,
+        contentAlignment: 'MIDDLE',
+        paddingTop: { magnitude: 5, unit: 'PT' },
+        paddingBottom: { magnitude: 5, unit: 'PT' },
+        paddingLeft: { magnitude: 8, unit: 'PT' },
+        paddingRight: { magnitude: 8, unit: 'PT' },
+      },
+      fields:
+        'borderTop,borderBottom,borderLeft,borderRight,contentAlignment,paddingTop,paddingBottom,paddingLeft,paddingRight',
+    },
+  });
+
+  // Fundo azul marinho institucional no cabeçalho da tabela
+  requests.push({
+    updateTableCellStyle: {
+      tableRange: {
+        tableCellLocation: {
+          tableStartLocation: { index: tableEl.startIndex },
+          rowIndex: 0,
+          columnIndex: 0,
+        },
+        rowSpan: 1,
+        columnSpan: 2,
+      },
+      tableCellStyle: {
+        backgroundColor: { color: { rgbColor: { red: 0.11, green: 0.184, blue: 0.341 } } },
+      },
+      fields: 'backgroundColor',
+    },
+  });
+
+  // Fundo suave na coluna de rótulos (linhas 1 a 4)
+  requests.push({
+    updateTableCellStyle: {
+      tableRange: {
+        tableCellLocation: {
+          tableStartLocation: { index: tableEl.startIndex },
+          rowIndex: 1,
+          columnIndex: 0,
+        },
+        rowSpan: 4,
+        columnSpan: 1,
+      },
+      tableCellStyle: {
+        backgroundColor: { color: { rgbColor: { red: 0.97, green: 0.98, blue: 0.99 } } },
+      },
+      fields: 'backgroundColor',
+    },
+  });
+
+  // Inserção dos textos em ordem estritamente decrescente de startIndex (de baixo para cima)
+  for (let r = matrix.length - 1; r >= 0; r--) {
+    const cells = tableRows[r]?.tableCells || [];
+    for (let c = 1; c >= 0; c--) {
+      const cellStart = cells[c]?.content?.[0]?.startIndex;
+      const cellText = matrix[r][c];
+      if (typeof cellStart !== 'number' || !cellText) continue;
+
+      const isHeader = r === 0;
+      const isLabelCol = c === 0 && !isHeader;
+      const isNumericCell = c === 1 && r >= 1 && r <= 3;
+
+      requests.push(
+        {
+          insertText: {
+            location: { index: cellStart },
+            text: cellText,
+          },
+        },
+        {
+          updateParagraphStyle: {
+            range: { startIndex: cellStart, endIndex: cellStart + cellText.length },
+            paragraphStyle: {
+              alignment: isNumericCell || (isHeader && c === 1) ? 'CENTER' : 'START',
+              spaceBefore: { magnitude: 0, unit: 'PT' },
+              spaceBelow: { magnitude: 0, unit: 'PT' },
+            },
+            fields: 'alignment,spaceBefore,spaceBelow',
+          },
+        },
+        {
+          updateTextStyle: {
+            range: { startIndex: cellStart, endIndex: cellStart + cellText.length },
+            textStyle: {
+              bold: isHeader || isLabelCol || isNumericCell,
+              fontSize: { magnitude: isHeader ? 9.5 : 9.5, unit: 'PT' },
+              foregroundColor: {
+                color: {
+                  rgbColor: isHeader
+                    ? { red: 1, green: 1, blue: 1 }
+                    : { red: 0.06, green: 0.09, blue: 0.16 },
+                },
+              },
+            },
+            fields: 'bold,fontSize,foregroundColor',
+          },
+        }
+      );
+    }
+  }
+
+  await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}:batchUpdate`, accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests }),
+  });
 }
 
 export async function syncStudentGoogleDoc(params: {
@@ -456,10 +686,12 @@ export async function syncStudentGoogleDoc(params: {
   const currentRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
   const currentDoc = (await currentRes.json()) as DocsDocument;
   const docPreservedLegacy = extractPreservedLegacySection(currentDoc);
-  const legacy2025Text =
+  const complementaryNotes =
+    (student.historico_ano_anterior?.observacoes &&
+      student.historico_ano_anterior.observacoes.trim()) ||
     (student.historico_2025 && student.historico_2025.trim()) ||
     docPreservedLegacy ||
-    DEFAULT_LEGACY_TEXT;
+    '';
 
   const bodyElements = currentDoc.body?.content || [];
   const lastElement = bodyElements[bodyElements.length - 1];
@@ -510,10 +742,10 @@ export async function syncStudentGoogleDoc(params: {
     segments.push({ text: `${value}\n`, bold: false, fontSize: 10, color: darkText });
   };
 
-  // Cabeçalho duplo (será substituído pela tabela 1x3 de logotipos + texto institucional)
+  // Cabeçalho duplo (será substituído pela tabela 1x3 sem bordas com logotipos e texto oficial)
   segments.push({ text: '[[CABECALHO_DUPLO]]\n\n', fontSize: 10, color: navy });
 
-  // SEÇÃO 1: IDENTIFICAÇÃO
+  // SEÇÃO 1: IDENTIFICAÇÃO DO ESTUDANTE
   pushSectionTitle('1. IDENTIFICAÇÃO DO ESTUDANTE');
   pushKeyVal('Nome Completo', student.nome_completo);
   pushKeyVal('ID Único (UUID)', student.student_id);
@@ -532,8 +764,16 @@ export async function syncStudentGoogleDoc(params: {
   }
   segments.push({ text: '\n', fontSize: 10, color: darkText });
 
-  // SEÇÃO 2: CONTATOS E RESPONSÁVEIS
-  pushSectionTitle('2. CONTATOS E RESPONSÁVEIS LEGAIS');
+  // SEÇÃO 2: HISTÓRICO DISCIPLINAR DO ANO ANTERIOR (TABELA LOGO ABAIXO DA IDENTIFICAÇÃO)
+  pushSectionTitle('2. HISTÓRICO DISCIPLINAR DO ANO ANTERIOR');
+  segments.push({ text: '[[TABELA_HISTORICO_ANTERIOR]]\n', fontSize: 10, color: darkText });
+  if (complementaryNotes) {
+    pushKeyVal('Observações complementares (ano anterior)', complementaryNotes);
+  }
+  segments.push({ text: '\n', fontSize: 10, color: darkText });
+
+  // SEÇÃO 3: CONTATOS E RESPONSÁVEIS LEGAIS
+  pushSectionTitle('3. CONTATOS E RESPONSÁVEIS LEGAIS');
   if (student.contatos.length === 0) {
     segments.push({
       text: 'Nenhum telefone de responsável cadastrado.\n\n',
@@ -550,14 +790,6 @@ export async function syncStudentGoogleDoc(params: {
     }
     segments.push({ text: '\n', fontSize: 10, color: darkText });
   }
-
-  // SEÇÃO 3: HISTÓRICO DISCIPLINAR 2025
-  pushSectionTitle(LEGACY_START_MARKER);
-  segments.push({
-    text: `${legacy2025Text}\n\n`,
-    fontSize: 10,
-    color: darkText,
-  });
 
   // SEÇÃO 4: REGISTRO CRONOLÓGICO DE OCORRÊNCIAS (ESTRITAMENTE EM BLOCOS DE PARÁGRAFO — SEM TABELAS)
   pushSectionTitle(`${LEGACY_END_MARKER} (${anoLetivo})`);
@@ -706,8 +938,9 @@ export async function syncStudentGoogleDoc(params: {
     body: JSON.stringify({ requests }),
   });
 
-  // Substitui [[CABECALHO_DUPLO]] pelo cabeçalho com os dois logotipos oficiais
-  await insertDualInstitutionalHeader(accessToken, docId, anoLetivo);
+  // Substitui primeiro a tabela abaixo da identificação e depois o cabeçalho superior
+  await insertPreviousYearTable(accessToken, docId, student);
+  await insertDualInstitutionalHeader(accessToken, docId);
 
   return { docId, docUrl };
 }
