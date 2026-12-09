@@ -10,7 +10,12 @@ export type ConvocacaoSetor = 'COORDENAÇÃO' | 'PEDAGÓGICO' | 'APIOE';
 
 export type AgendaTurno = 'Matutino' | 'Vespertino' | 'Noturno';
 
-export type ConvocacaoStatus = 'PENDENTE' | 'AGENDADA' | 'CONCLUIDA' | 'NAO_COMPARECEU';
+export type ConvocacaoStatus =
+  | 'PENDENTE'
+  | 'AGENDADA'
+  | 'CONCLUIDA'
+  | 'NAO_COMPARECEU'
+  | 'ENCAMINHADA_CONSELHO_TUTELAR';
 
 export interface UserPermissions {
   visualizarOcorrencias: boolean;
@@ -187,6 +192,8 @@ export interface AlertResetLog {
   tipo_encaminhamento?: string;
   data_atendimento?: string;
   resolvido?: boolean;
+  ciclo_coberto_ate?: number;
+  convocacao_id?: string;
   reset_at: string;
 }
 
@@ -195,7 +202,7 @@ export interface ConvocacaoHistoricoTentativa {
   dataConvocacao: string;
   dataAtendimento?: string;
   horarioAtendimento?: string;
-  desfecho: 'CONCLUIDA' | 'NAO_COMPARECEU';
+  desfecho: 'CONCLUIDA' | 'NAO_COMPARECEU' | 'CONSELHO_TUTELAR';
   registradoPor: string;
   registradoEm: string;
   observacao?: string;
@@ -217,6 +224,7 @@ export interface ConvocacaoRecord {
   numeroConvocacao: number;
   status: ConvocacaoStatus;
   observacoes?: string;
+  encaminhadoConselhoTutelarAt?: string;
   historicoTentativas: ConvocacaoHistoricoTentativa[];
   criadoPor: string;
   created_at: string;

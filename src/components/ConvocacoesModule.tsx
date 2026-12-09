@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  Gavel,
   History,
   Plus,
   Search,
@@ -37,7 +38,14 @@ interface ConvocacoesModuleProps {
   userDisplayName: string;
   userRole: UserRole;
   permissions: UserPermissions;
+  preselectedStudentId?: string | null;
+  onConsumePreselectedStudent?: () => void;
   onSaveConvocacoes: (next: ConvocacaoRecord[]) => Promise<void>;
+  onConcludeConvocacao?: (record: ConvocacaoRecord) => Promise<void>;
+  onForwardToConselhoTutelar?: (
+    record: ConvocacaoRecord,
+    observacao?: string
+  ) => Promise<void>;
   onOpenDossierById: (studentId: string) => void;
 }
 
@@ -94,7 +102,7 @@ function getSundayOfWeek(iso: string): string {
 }
 
 function isAppointmentOverdue(c: ConvocacaoRecord, todayIso: string, nowHm: string): boolean {
-  if (c.status === 'CONCLUIDA') return false;
+  if (c.status === 'CONCLUIDA' || c.status === 'ENCAMINHADA_CONSELHO_TUTELAR') return false;
   if (!c.dataAtendimento) return false;
   if (c.dataAtendimento < todayIso) return true;
   if (c.dataAtendimento === todayIso && c.horarioAtendimento) {
@@ -138,7 +146,11 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   userDisplayName,
   userRole,
   permissions,
+  preselectedStudentId,
+  onConsumePreselectedStudent,
   onSaveConvocacoes,
+  onConcludeConvocacao,
+  onForwardToConselhoTutelar,
   onOpenDossierById,
 }) => {
   const canManage = userRole === 'ADMIN' || permissions.gerenciarConvocacoes;
@@ -158,6 +170,23 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   const [observacoesForm, setObservacoesForm] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
+  // Pré-seleção automática ao vir da Central de Alertas ("Reunião com responsáveis")
+  React.useEffect(() => {
+    if (!preselectedStudentId) return;
+    const found = students.find((s) => s.student_id === preselectedStudentId);
+    if (found) {
+      setFilterTurmaForm('TODAS');
+      setStudentQueryForm('');
+      setSelectedStudentId(found.student_id);
+      setResponsavelConvocado(found.filiacao?.mae || found.filiacao?.pai || '');
+      setObservacoesForm((prev) =>
+        prev || 'Reunião com responsáveis solicitada pela Central de Alertas.'
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    onConsumePreselectedStudent?.();
+  }, [preselectedStudentId, students, onConsumePreselectedStudent]);
+
   // Edição inline de agendamento após criar ou ao reconvocar
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [scheduleDateDraft, setScheduleDateDraft] = useState('');
@@ -172,14 +201,15 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
 
   // Filtros da lista de cards
   const [statusFilter, setStatusFilter] = useState<
-    'ATIVAS' | 'AGENDADA' | 'PENDENTE' | 'CONCLUIDA' | 'TODAS'
+    'ATIVAS' | 'AGENDADA' | 'PENDENTE' | 'CONCLUIDA' | 'ENCAMINHADA_CONSELHO_TUTELAR' | 'TODAS'
   >('ATIVAS');
   const [setorFilter, setSetorFilter] = useState<'TODOS' | ConvocacaoSetor>('TODOS');
   const [listTurnoFilter, setListTurnoFilter] = useState<'TODOS' | AgendaTurno>('TODOS');
   const [listSearch, setListSearch] = useState('');
 
-  // Histórico expandido & exclusão
+  // Histórico expandido, Conselho Tutelar & exclusão
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
+  const [pendingConselhoRecord, setPendingConselhoRecord] = useState<ConvocacaoRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ConvocacaoRecord | null>(null);
 
   const turmas = useMemo(() => {
@@ -314,7 +344,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
     }
   };
 
-  // Marcar Atendimento Concluído
+  // Marcar Atendimento Concluído (e dar baixa em eventual alerta ativo do estudante)
   const handleMarkConcluida = async (record: ConvocacaoRecord) => {
     if (!canManage) return;
     setIsSaving(true);
@@ -329,18 +359,53 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
         registradoPor: userDisplayName,
         registradoEm: now,
       };
-      const next = convocacoes.map((c) =>
-        c.id === record.id
-          ? {
-              ...c,
-              status: 'CONCLUIDA' as const,
-              historicoTentativas: [...(c.historicoTentativas || []), attempt],
-              updated_at: now,
-            }
-          : c
-      );
+      const updatedRecord: ConvocacaoRecord = {
+        ...record,
+        status: 'CONCLUIDA',
+        historicoTentativas: [...(record.historicoTentativas || []), attempt],
+        updated_at: now,
+      };
+      const next = convocacoes.map((c) => (c.id === record.id ? updatedRecord : c));
       await onSaveConvocacoes(next);
+      if (onConcludeConvocacao) {
+        await onConcludeConvocacao(updatedRecord);
+      }
       if (editingScheduleId === record.id) setEditingScheduleId(null);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Encaminhar convocação sem comparecimento/resposta ao Conselho Tutelar
+  const handleConfirmForwardConselho = async (record: ConvocacaoRecord) => {
+    if (!canManage) return;
+    setIsSaving(true);
+    try {
+      const now = new Date().toISOString();
+      const attempt: ConvocacaoHistoricoTentativa = {
+        numero: record.numeroConvocacao,
+        dataConvocacao: record.dataConvocacao,
+        dataAtendimento: record.dataAtendimento,
+        horarioAtendimento: record.horarioAtendimento,
+        desfecho: 'CONSELHO_TUTELAR',
+        registradoPor: userDisplayName,
+        registradoEm: now,
+        observacao: 'Encaminhado ao Conselho Tutelar por ausência de comparecimento/resposta.',
+      };
+      const updatedRecord: ConvocacaoRecord = {
+        ...record,
+        status: 'ENCAMINHADA_CONSELHO_TUTELAR',
+        encaminhadoConselhoTutelarAt: now,
+        historicoTentativas: [...(record.historicoTentativas || []), attempt],
+        updated_at: now,
+      };
+      const next = convocacoes.map((c) => (c.id === record.id ? updatedRecord : c));
+      await onSaveConvocacoes(next);
+      if (onForwardToConselhoTutelar) {
+        await onForwardToConselhoTutelar(updatedRecord);
+      }
+      if (editingScheduleId === record.id) setEditingScheduleId(null);
+      setPendingConselhoRecord(null);
     } finally {
       setIsSaving(false);
     }
@@ -393,7 +458,9 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
     const q = listSearch.trim().toLowerCase();
     return convocacoes
       .filter((c) => {
-        if (statusFilter === 'ATIVAS') return c.status !== 'CONCLUIDA';
+        if (statusFilter === 'ATIVAS') {
+          return c.status !== 'CONCLUIDA' && c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR';
+        }
         if (statusFilter === 'TODAS') return true;
         return c.status === statusFilter;
       })
@@ -408,11 +475,15 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
             c.responsavelConvocado.toLowerCase().includes(q)
       )
       .sort((a, b) => {
+        const aClosed =
+          a.status === 'CONCLUIDA' || a.status === 'ENCAMINHADA_CONSELHO_TUTELAR';
+        const bClosed =
+          b.status === 'CONCLUIDA' || b.status === 'ENCAMINHADA_CONSELHO_TUTELAR';
         const aOver = isAppointmentOverdue(a, todayIso, nowHm) ? 0 : 1;
         const bOver = isAppointmentOverdue(b, todayIso, nowHm) ? 0 : 1;
         if (aOver !== bOver) return aOver - bOver;
-        if (a.status === 'CONCLUIDA' && b.status !== 'CONCLUIDA') return 1;
-        if (a.status !== 'CONCLUIDA' && b.status === 'CONCLUIDA') return -1;
+        if (aClosed && !bClosed) return 1;
+        if (!aClosed && bClosed) return -1;
         return (a.dataAtendimento || '9999-99-99').localeCompare(
           b.dataAtendimento || '9999-99-99'
         );
@@ -1196,6 +1267,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                 { id: 'AGENDADA', label: 'Agendadas' },
                 { id: 'PENDENTE', label: 'Sem Horário' },
                 { id: 'CONCLUIDA', label: 'Concluídas' },
+                { id: 'ENCAMINHADA_CONSELHO_TUTELAR', label: 'Conselho Tutelar' },
                 { id: 'TODAS', label: 'Todas' },
               ] as const
             ).map((tab) => (
@@ -1297,6 +1369,11 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                             <CheckCircle2 className="h-3 w-3" />
                             Atendimento Concluído
                           </span>
+                        ) : c.status === 'ENCAMINHADA_CONSELHO_TUTELAR' ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#1C2F57] px-2 py-0.5 text-[11px] font-bold text-white">
+                            <Gavel className="h-3 w-3 text-[#F08A1D]" />
+                            Encaminhado ao Conselho Tutelar
+                          </span>
                         ) : over ? (
                           <span className="inline-flex items-center gap-1 rounded-md bg-red-100 px-2 py-0.5 text-[11px] font-bold text-[#DC2626]">
                             <AlertTriangle className="h-3 w-3" />
@@ -1359,46 +1436,57 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                     {/* Ações do card */}
                     {canManage && (
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {c.status !== 'CONCLUIDA' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                isEditing
-                                  ? setEditingScheduleId(null)
-                                  : startEditingSchedule(c)
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
-                            >
-                              <CalendarClock className="h-3.5 w-3.5 text-[#F08A1D]" />
-                              <span>
-                                {c.dataAtendimento
-                                  ? 'Editar Data / Horário'
-                                  : 'Agendar Atendimento'}
-                              </span>
-                            </button>
+                        {c.status !== 'CONCLUIDA' &&
+                          c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  isEditing
+                                    ? setEditingScheduleId(null)
+                                    : startEditingSchedule(c)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
+                              >
+                                <CalendarClock className="h-3.5 w-3.5 text-[#F08A1D]" />
+                                <span>
+                                  {c.dataAtendimento
+                                    ? 'Editar Data / Horário'
+                                    : 'Agendar Atendimento'}
+                                </span>
+                              </button>
 
-                            <button
-                              type="button"
-                              disabled={isSaving}
-                              onClick={() => handleMarkConcluida(c)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              <UserCheck className="h-3.5 w-3.5" />
-                              <span>Atendimento Concluído</span>
-                            </button>
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => handleMarkConcluida(c)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                <UserCheck className="h-3.5 w-3.5" />
+                                <span>Atendimento Concluído</span>
+                              </button>
 
-                            <button
-                              type="button"
-                              disabled={isSaving}
-                              onClick={() => handleMarkNaoCompareceu(c)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-[#DC2626] hover:bg-red-100 disabled:opacity-50"
-                            >
-                              <UserX className="h-3.5 w-3.5" />
-                              <span>Não Compareceu</span>
-                            </button>
-                          </>
-                        )}
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => handleMarkNaoCompareceu(c)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-[#DC2626] hover:bg-red-100 disabled:opacity-50"
+                              >
+                                <UserX className="h-3.5 w-3.5" />
+                                <span>Não Compareceu</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => setPendingConselhoRecord(c)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2F57]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-[#1C2F57]/5 disabled:opacity-50"
+                              >
+                                <Gavel className="h-3.5 w-3.5 text-[#F08A1D]" />
+                                <span>Encaminhar ao Conselho Tutelar</span>
+                              </button>
+                            </>
+                          )}
 
                         <button
                           type="button"
@@ -1506,6 +1594,8 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                 </strong>{' '}
                                 {h.desfecho === 'CONCLUIDA'
                                   ? 'Atendimento Concluído'
+                                  : h.desfecho === 'CONSELHO_TUTELAR'
+                                  ? 'Encaminhado ao Conselho Tutelar'
                                   : 'Não Compareceu'}{' '}
                                 {h.dataAtendimento
                                   ? `(previsto para ${formatDateBr(h.dataAtendimento)}${
@@ -1530,6 +1620,29 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingConselhoRecord)}
+        variant="danger"
+        title="Encaminhar estudante ao Conselho Tutelar?"
+        description="Esta convocação será encerrada, eventual alerta ativo do estudante será concluído e o caso será contabilizado nas Estatísticas."
+        details={
+          pendingConselhoRecord
+            ? [
+                `Estudante: ${pendingConselhoRecord.student_name}`,
+                `Turma: ${pendingConselhoRecord.turma} (${pendingConselhoRecord.student_turno})`,
+                `${pendingConselhoRecord.numeroConvocacao}ª Convocação · Setor ${pendingConselhoRecord.setor}`,
+              ]
+            : undefined
+        }
+        confirmLabel="Confirmar Conselho Tutelar"
+        isProcessing={isSaving}
+        onCancel={() => setPendingConselhoRecord(null)}
+        onConfirm={async () => {
+          if (!pendingConselhoRecord) return;
+          await handleConfirmForwardConselho(pendingConselhoRecord);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}

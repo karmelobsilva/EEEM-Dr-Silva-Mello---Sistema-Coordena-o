@@ -6,7 +6,6 @@ import {
   FileText,
   MapPin,
   Phone,
-  Plus,
   RefreshCw,
   Save,
   Shield,
@@ -34,8 +33,6 @@ const SETOR_TAG_STYLES: Record<AcompanhamentoSetorial, string> = {
   PEDAGÓGICO: 'border-amber-200 bg-amber-100 text-amber-900',
 };
 
-const ALL_SETORES: AcompanhamentoSetorial[] = ['APOIE', 'AEE', 'PEDAGÓGICO'];
-
 function buildInitialHistorico(student: Student): HistoricoAnoAnterior {
   const h = student.historico_ano_anterior;
   return {
@@ -58,11 +55,6 @@ interface StudentDossierModalProps {
   effectiveCount: number;
   isSyncingDoc: boolean;
   canViewAcompanhamentos?: boolean;
-  canManageAcompanhamentos?: boolean;
-  onUpdateAcompanhamentos?: (
-    student: Student,
-    next: AcompanhamentoSetorial[]
-  ) => Promise<void>;
   onSyncDoc: (student: Student) => Promise<void>;
   onSaveHistoryAnoAnterior: (
     student: Student,
@@ -82,14 +74,11 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   effectiveCount,
   isSyncingDoc,
   canViewAcompanhamentos = false,
-  canManageAcompanhamentos = false,
-  onUpdateAcompanhamentos,
   onSyncDoc,
   onSaveHistoryAnoAnterior,
   onOpenResetAlert,
   onClose,
 }) => {
-  const [isUpdatingSector, setIsUpdatingSector] = useState(false);
   const [historyDraft, setHistoryDraft] = useState<HistoricoAnoAnterior>({
     atosLeves: 0,
     atosGraves: 0,
@@ -292,79 +281,27 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                 </p>
               )}
 
-              {(canViewAcompanhamentos || canManageAcompanhamentos) && (
+              {canViewAcompanhamentos && (student.acompanhamentos || []).length > 0 && (
                 <div className="mt-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C2F57]">
                       <Shield className="h-3.5 w-3.5 text-[#F08A1D]" />
-                      <span>Acompanhamento Setorial</span>
+                      <span>Acompanhamento Setorial Ativo</span>
                     </span>
                     <span className="text-[10px] font-medium text-[#475569]">
-                      Sigiloso · Não exportado ao Google Docs
+                      Somente visualização · Não exportado ao Google Docs
                     </span>
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    {(student.acompanhamentos || []).length === 0 ? (
-                      <span className="text-xs text-[#475569]">
-                        Nenhum acompanhamento setorial ativo.
+                    {(student.acompanhamentos || []).map((setor) => (
+                      <span
+                        key={setor}
+                        className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-bold ${SETOR_TAG_STYLES[setor]}`}
+                      >
+                        {setor}
                       </span>
-                    ) : (
-                      (student.acompanhamentos || []).map((setor) => (
-                        <span
-                          key={setor}
-                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-bold ${SETOR_TAG_STYLES[setor]}`}
-                        >
-                          <span>{setor}</span>
-                          {canManageAcompanhamentos && onUpdateAcompanhamentos && (
-                            <button
-                              type="button"
-                              disabled={isUpdatingSector}
-                              onClick={async () => {
-                                setIsUpdatingSector(true);
-                                try {
-                                  const next = (student.acompanhamentos || []).filter(
-                                    (s) => s !== setor
-                                  );
-                                  await onUpdateAcompanhamentos(student, next);
-                                } finally {
-                                  setIsUpdatingSector(false);
-                                }
-                              }}
-                              title={`Encerrar / remover acompanhamento ${setor}`}
-                              className="rounded p-0.5 hover:bg-black/10 disabled:opacity-40"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                        </span>
-                      ))
-                    )}
-
-                    {canManageAcompanhamentos &&
-                      onUpdateAcompanhamentos &&
-                      ALL_SETORES.filter(
-                        (s) => !(student.acompanhamentos || []).includes(s)
-                      ).map((setor) => (
-                        <button
-                          key={setor}
-                          type="button"
-                          disabled={isUpdatingSector}
-                          onClick={async () => {
-                            setIsUpdatingSector(true);
-                            try {
-                              const next = [...(student.acompanhamentos || []), setor];
-                              await onUpdateAcompanhamentos(student, next);
-                            } finally {
-                              setIsUpdatingSector(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-dashed border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#475569] hover:border-[#1C2F57] hover:text-[#1C2F57] disabled:opacity-40"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>{setor}</span>
-                        </button>
-                      ))}
+                    ))}
                   </div>
                 </div>
               )}

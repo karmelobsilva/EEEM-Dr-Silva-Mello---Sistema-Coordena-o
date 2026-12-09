@@ -134,7 +134,9 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   ]);
   const [syncDocOnSave, setSyncDocOnSave] = useState(true);
 
-  // Importação em lote para AEE
+  // Importação em lote para AEE (Modal dedicado)
+  const [showAeeModal, setShowAeeModal] = useState(false);
+  const [aeeFileName, setAeeFileName] = useState('');
   const [aeeMatches, setAeeMatches] = useState<Student[]>([]);
   const [aeeUnmatchedNames, setAeeUnmatchedNames] = useState<string[]>([]);
   const [aeeImportError, setAeeImportError] = useState<string | null>(null);
@@ -271,7 +273,12 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
       foto_url: sanitizeExternalUrl(fotoUrl),
       foto_drive_id: editingStudent?.foto_drive_id,
       historico_2025: editingStudent?.historico_2025,
-      acompanhamentos: acompanhamentos.length > 0 ? acompanhamentos : undefined,
+      historico_ano_anterior: editingStudent?.historico_ano_anterior,
+      acompanhamentos: editingStudent
+        ? acompanhamentos.length > 0
+          ? acompanhamentos
+          : undefined
+        : undefined,
       google_doc_id: editingStudent?.google_doc_id,
       google_doc_url: editingStudent?.google_doc_url,
       created_at: editingStudent?.created_at || now,
@@ -281,12 +288,21 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     setPendingSave(payload);
   };
 
+  const handleOpenAeeModal = () => {
+    setAeeFileName('');
+    setAeeMatches([]);
+    setAeeUnmatchedNames([]);
+    setAeeImportError(null);
+    setShowAeeModal(true);
+  };
+
   const handleAeeFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setAeeImportError(null);
     setAeeMatches([]);
     setAeeUnmatchedNames([]);
     const file = e.target.files?.[0];
     if (!file) return;
+    setAeeFileName(file.name);
 
     try {
       const buffer = await file.arrayBuffer();
@@ -324,8 +340,25 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           const nk = normalizeTextKey(k);
           const sv = String(v ?? '').trim();
           if (!sv) continue;
-          if (nk === 'idseges' || nk === 'seges' || nk === 'matricula') rawSeges = sv;
-          if (nk === 'nomecompleto' || nk === 'nome' || nk === 'estudante' || nk === 'aluno') {
+          if (
+            nk === 'idseges' ||
+            nk === 'seges' ||
+            nk === 'matricula' ||
+            nk === 'numeromatricula' ||
+            nk === 'codigomatricula' ||
+            nk === 'ra'
+          ) {
+            rawSeges = sv;
+          }
+          if (
+            nk === 'nomecompleto' ||
+            nk === 'nome' ||
+            nk === 'estudante' ||
+            nk === 'aluno' ||
+            nk === 'discente' ||
+            nk === 'nomedoaluno' ||
+            nk === 'nomedoestudante'
+          ) {
             rawNome = sv;
           }
         }
@@ -536,129 +569,38 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
               Cadastro escolar, dossiês individuais e controle sigiloso de acompanhamento setorial (APOIE, AEE, PEDAGÓGICO).
             </p>
           </div>
-          {canViewSectors && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {ALL_SETORES.map((s) => {
-                const count = students.filter((st) =>
-                  (st.acompanhamentos || []).includes(s)
-                ).length;
-                return (
-                  <span
-                    key={s}
-                    className={`rounded-md border px-2.5 py-1 font-bold ${SETOR_TAG_STYLES[s]}`}
-                  >
-                    {s}: {count}
-                  </span>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Importação em Lote para AEE (Uso Interno — Nunca vai ao Google Docs) */}
-      {canManageSectors && (
-        <section className="rounded-xl border border-purple-200 bg-white p-6">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="rounded-lg bg-purple-100 p-2.5 text-purple-800 shrink-0">
-                <Sparkles className="h-5 w-5" />
+          <div className="flex flex-wrap items-center gap-2">
+            {canViewSectors && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {ALL_SETORES.map((s) => {
+                  const count = students.filter((st) =>
+                    (st.acompanhamentos || []).includes(s)
+                  ).length;
+                  return (
+                    <span
+                      key={s}
+                      className={`rounded-md border px-2.5 py-1 font-bold ${SETOR_TAG_STYLES[s]}`}
+                    >
+                      {s}: {count}
+                    </span>
+                  );
+                })}
               </div>
-              <div>
-                <h2 className="font-display text-base font-bold text-[#1C2F57]">
-                  Importação em Lote para AEE (Atendimento Educacional Especializado)
-                </h2>
-                <p className="text-xs text-[#475569]">
-                  Envie uma planilha (.xlsx/.csv) com colunas{' '}
-                  <span className="font-mono">Nome_Completo</span> ou{' '}
-                  <span className="font-mono">ID_SEGES</span> para marcar estudantes em AEE.
-                  Registro 100% sigiloso (não é gravado nos Google Docs).
-                </p>
-              </div>
-            </div>
+            )}
 
-            <div className="flex items-center gap-2">
-              <input
-                ref={aeeFileInputRef}
-                type="file"
-                accept=".xlsx,.xls,.csv"
-                onChange={handleAeeFileChange}
-                className="hidden"
-              />
+            {canManageSectors && (
               <button
                 type="button"
-                onClick={() => aeeFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap"
+                onClick={handleOpenAeeModal}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap shrink-0"
               >
-                <Upload className="h-3.5 w-3.5" />
+                <Sparkles className="h-3.5 w-3.5" />
                 <span>Importar Planilha AEE</span>
               </button>
-            </div>
+            )}
           </div>
-
-          {aeeImportError && (
-            <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-[#DC2626]">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{aeeImportError}</span>
-            </div>
-          )}
-
-          {aeeMatches.length > 0 && (
-            <div className="mt-4 rounded-xl border border-purple-200 bg-purple-50/40 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-bold text-purple-950">
-                  {aeeMatches.length} estudante(s) localizado(s) para receber a marcação AEE
-                  {aeeUnmatchedNames.length > 0
-                    ? ` · ${aeeUnmatchedNames.length} não localizado(s) neste turno`
-                    : ''}
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAeeMatches([]);
-                      setAeeUnmatchedNames([]);
-                    }}
-                    className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#475569]"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSavingAeeBatch}
-                    onClick={async () => {
-                      setIsSavingAeeBatch(true);
-                      try {
-                        await onBatchTagAee(aeeMatches.map((m) => m.student_id));
-                        setAeeMatches([]);
-                        setAeeUnmatchedNames([]);
-                      } finally {
-                        setIsSavingAeeBatch(false);
-                      }
-                    }}
-                    className="rounded-lg bg-purple-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-50"
-                  >
-                    {isSavingAeeBatch
-                      ? 'Aplicando marcação AEE...'
-                      : `Aplicar AEE em ${aeeMatches.length} Estudante(s)`}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                {aeeMatches.map((m) => (
-                  <span
-                    key={m.student_id}
-                    className="rounded-md border border-purple-200 bg-white px-2 py-1 text-[11px] font-medium text-purple-950"
-                  >
-                    {m.nome_completo} ({m.turma})
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
+        </div>
+      </section>
 
       {/* Importação em Lote (.xlsx / .csv) - Apenas Admin */}
       {isAdmin && (
@@ -1148,8 +1090,8 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
             ))}
           </div>
 
-          {/* Acompanhamento Setorial (Uso Interno - Não vai ao Google Docs) */}
-          {canManageSectors && (
+          {/* Acompanhamento Setorial somente na edição de estudante já cadastrado */}
+          {canManageSectors && Boolean(editingStudent) && (
             <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C2F57]">
@@ -1548,6 +1490,137 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           }
         }}
       />
+      {/* Modal Dedicado de Importação de Planilha AEE */}
+      {showAeeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="aee-modal-title"
+        >
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-xl">
+            <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#1C2F57] px-5 py-4 text-white">
+              <div className="flex items-center gap-2.5">
+                <Sparkles className="h-5 w-5 text-[#F08A1D]" />
+                <div>
+                  <h2 id="aee-modal-title" className="text-sm font-bold sm:text-base">
+                    Importar Planilha AEE (.xlsx / .csv)
+                  </h2>
+                  <p className="text-[11px] text-slate-200">
+                    Marca automaticamente a tag AEE nos estudantes cadastrados (uso sigiloso, não vai aos Google Docs)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAeeModal(false)}
+                className="rounded-lg p-1.5 text-slate-200 hover:bg-white/15 hover:text-white"
+                aria-label="Fechar modal AEE"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="rounded-xl border border-dashed border-purple-300 bg-purple-50/40 p-5 text-center space-y-3">
+                <p className="text-xs text-[#475569]">
+                  Envie uma planilha contendo coluna de <strong>Matrícula / ID SEGES</strong> ou{' '}
+                  <strong>Nome Completo</strong> para localizar os estudantes do turno{' '}
+                  <strong>{turno}</strong>.
+                </p>
+                <input
+                  ref={aeeFileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={handleAeeFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => aeeFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-800"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{aeeFileName ? `Trocar arquivo (${aeeFileName})` : 'Selecionar Planilha AEE'}</span>
+                </button>
+              </div>
+
+              {aeeImportError && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-[#DC2626]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{aeeImportError}</span>
+                </div>
+              )}
+
+              {aeeMatches.length > 0 && (
+                <div className="rounded-xl border border-purple-200 bg-[#F8FAFC] p-4 space-y-3">
+                  <p className="text-xs font-bold text-[#1C2F57]">
+                    {aeeMatches.length} estudante(s) localizado(s) para marcação AEE
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto">
+                    {aeeMatches.map((m) => {
+                      const alreadyAee = (m.acompanhamentos || []).includes('AEE');
+                      return (
+                        <span
+                          key={m.student_id}
+                          className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                            alreadyAee
+                              ? 'border-slate-200 bg-slate-100 text-[#475569]'
+                              : 'border-purple-200 bg-purple-50 text-purple-950'
+                          }`}
+                        >
+                          {m.nome_completo} ({m.turma}){alreadyAee ? ' · já possui AEE' : ''}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {aeeUnmatchedNames.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-1.5">
+                  <p className="text-xs font-semibold text-amber-900">
+                    {aeeUnmatchedNames.length} registro(s) não localizado(s) no turno {turno}:
+                  </p>
+                  <p className="text-[11px] text-amber-800 max-h-24 overflow-y-auto">
+                    {aeeUnmatchedNames.join(', ')}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setShowAeeModal(false)}
+                className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#475569] hover:bg-slate-50"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                disabled={isSavingAeeBatch || aeeMatches.length === 0}
+                onClick={async () => {
+                  setIsSavingAeeBatch(true);
+                  try {
+                    await onBatchTagAee(aeeMatches.map((m) => m.student_id));
+                    setAeeMatches([]);
+                    setAeeUnmatchedNames([]);
+                    setShowAeeModal(false);
+                  } finally {
+                    setIsSavingAeeBatch(false);
+                  }
+                }}
+                className="rounded-lg bg-purple-700 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-50"
+              >
+                {isSavingAeeBatch
+                  ? 'Aplicando marcação AEE...'
+                  : `Confirmar Tag AEE (${aeeMatches.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

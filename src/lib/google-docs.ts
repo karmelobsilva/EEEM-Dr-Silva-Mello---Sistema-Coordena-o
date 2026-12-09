@@ -341,10 +341,10 @@ async function insertDualInstitutionalHeader(
           paragraphStyle: {
             alignment: 'CENTER',
             lineSpacing: 115,
-            spaceBefore: { magnitude: 0, unit: 'PT' },
+            spaceAbove: { magnitude: 0, unit: 'PT' },
             spaceBelow: { magnitude: 1, unit: 'PT' },
           },
-          fields: 'alignment,lineSpacing,spaceBefore,spaceBelow',
+          fields: 'alignment,lineSpacing,spaceAbove,spaceBelow',
         },
       },
       {
@@ -625,10 +625,10 @@ async function insertPreviousYearTable(
             range: { startIndex: cellStart, endIndex: cellStart + cellText.length },
             paragraphStyle: {
               alignment: isNumericCell || (isHeader && c === 1) ? 'CENTER' : 'START',
-              spaceBefore: { magnitude: 0, unit: 'PT' },
+              spaceAbove: { magnitude: 0, unit: 'PT' },
               spaceBelow: { magnitude: 0, unit: 'PT' },
             },
-            fields: 'alignment,spaceBefore,spaceBelow',
+            fields: 'alignment,spaceAbove,spaceBelow',
           },
         },
         {

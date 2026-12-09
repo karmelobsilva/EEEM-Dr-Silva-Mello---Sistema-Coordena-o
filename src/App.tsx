@@ -47,6 +47,7 @@ import {
   uploadImageToDrive,
 } from './lib/google-drive';
 import { syncStudentGoogleDoc } from './lib/google-docs';
+import { computeNextCoveredCycleCount, getCyclicAlertMetrics } from './lib/alerts';
 import { formatDateBr, generateUuid } from './lib/normalizers';
 import { LoginScreen } from './components/LoginScreen';
 import { AppShell } from './components/AppShell';
@@ -94,6 +95,8 @@ export default function App() {
   );
 
   const [dossierStudent, setDossierStudent] = useState<Student | null>(null);
+  const [preselectedConvocacaoStudentId, setPreselectedConvocacaoStudentId] =
+    useState<string | null>(null);
   const [isSyncingDoc, setIsSyncingDoc] = useState<boolean>(false);
   const [workspaceError, setWorkspaceError] = useState<{
     isAccessDenied: boolean;
@@ -407,7 +410,13 @@ export default function App() {
       now.getMinutes()
     ).padStart(2, '0')}`;
     return convocacoes.filter((c) => {
-      if (c.status === 'CONCLUIDA' || !c.dataAtendimento) return false;
+      if (
+        c.status === 'CONCLUIDA' ||
+        c.status === 'ENCAMINHADA_CONSELHO_TUTELAR' ||
+        !c.dataAtendimento
+      ) {
+        return false;
+      }
       if (c.dataAtendimento < todayIso) return true;
       if (c.dataAtendimento === todayIso && c.horarioAtendimento) {
         return c.horarioAtendimento < nowHm;
@@ -416,29 +425,21 @@ export default function App() {
     }).length;
   }, [convocacoes]);
 
-  // Contagem efetiva de ocorrências desde o último reset/resolução de alerta
+  const alertThreshold = config?.alertThreshold ?? 6;
+
+  // Contagem efetiva cíclica de ocorrências (ex.: limiar 2 -> 2ª, concluído -> próximo alerta na 4ª, 6ª...)
   const getEffectiveAlertCount = useCallback(
     (studentId: string): number => {
-      let lastReset = '';
-      for (const log of currentBundle.auditLogs) {
-        if (
-          log.student_id === studentId &&
-          log.resolvido !== false &&
-          log.reset_at > lastReset
-        ) {
-          lastReset = log.reset_at;
-        }
-      }
-      return currentBundle.occurrences.filter(
-        (occ) =>
-          occ.student_id === studentId &&
-          (!lastReset || occ.created_at > lastReset)
-      ).length;
+      return getCyclicAlertMetrics(
+        studentId,
+        currentBundle.occurrences,
+        currentBundle.auditLogs,
+        alertThreshold
+      ).effectiveCount;
     },
-    [currentBundle.auditLogs, currentBundle.occurrences]
+    [currentBundle.occurrences, currentBundle.auditLogs, alertThreshold]
   );
 
-  const alertThreshold = config?.alertThreshold ?? 6;
   const activeAlertCount = useMemo(() => {
     return currentBundle.students.filter(
       (s) => getEffectiveAlertCount(s.student_id) >= alertThreshold
@@ -641,6 +642,12 @@ export default function App() {
     if (!shiftIds) return;
 
     try {
+      const metrics = getCyclicAlertMetrics(
+        student.student_id,
+        currentBundle.occurrences,
+        currentBundle.auditLogs,
+        alertThreshold
+      );
       const logEntry: AlertResetLog = {
         reset_id: generateUuid(),
         student_id: student.student_id,
@@ -648,15 +655,24 @@ export default function App() {
         turma: student.turma,
         turno: student.turno,
         ano_letivo: anoLetivo,
-        contagem_anterior: getEffectiveAlertCount(student.student_id),
+        contagem_anterior: metrics.effectiveCount,
         administrador_responsavel: userDisplayName,
         justificativa,
         resolvido: true,
+        ciclo_coberto_ate: computeNextCoveredCycleCount(
+          metrics.totalOccurrences,
+          metrics.coveredOccurrences,
+          alertThreshold
+        ),
         reset_at: new Date().toISOString(),
       };
 
       const nextLogs = [...currentBundle.auditLogs, logEntry];
       await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: { ...currentBundle, auditLogs: nextLogs },
+      }));
 
       let nextStudents = currentBundle.students;
       if (student.google_doc_id) {
@@ -682,7 +698,7 @@ export default function App() {
       }));
       showToast(
         'success',
-        `Contagem de alerta de ${student.nome_completo} resetada e auditada.`
+        `Ciclo de alerta de ${student.nome_completo} concluído e auditado.`
       );
     } catch (err) {
       handleApiError(err);
@@ -704,6 +720,13 @@ export default function App() {
       params;
 
     try {
+      const metrics = getCyclicAlertMetrics(
+        student.student_id,
+        currentBundle.occurrences,
+        currentBundle.auditLogs,
+        alertThreshold
+      );
+      const now = new Date().toISOString();
       const logEntry: AlertResetLog = {
         reset_id: generateUuid(),
         student_id: student.student_id,
@@ -711,17 +734,59 @@ export default function App() {
         turma: student.turma,
         turno: student.turno,
         ano_letivo: anoLetivo,
-        contagem_anterior: getEffectiveAlertCount(student.student_id),
+        contagem_anterior: metrics.effectiveCount,
         administrador_responsavel: userDisplayName,
         justificativa: descricao,
         tipo_encaminhamento: tipoEncaminhamento,
         data_atendimento: dataAtendimento,
         resolvido: marcarResolvido,
-        reset_at: new Date().toISOString(),
+        ciclo_coberto_ate: marcarResolvido
+          ? computeNextCoveredCycleCount(
+              metrics.totalOccurrences,
+              metrics.coveredOccurrences,
+              alertThreshold
+            )
+          : undefined,
+        reset_at: now,
       };
 
       const nextLogs = [...currentBundle.auditLogs, logEntry];
       await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [currentKey]: { ...currentBundle, auditLogs: nextLogs },
+      }));
+
+      // Caso o usuário tenha escolhido Conselho Tutelar e marcado como concluído, encerra convocações abertas
+      if (
+        marcarResolvido &&
+        tipoEncaminhamento.toLowerCase().includes('conselho tutelar')
+      ) {
+        const hasOpenConvocacoes = convocacoes.some(
+          (c) =>
+            c.student_id === student.student_id &&
+            (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+            c.status !== 'CONCLUIDA' &&
+            c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+        );
+        if (hasOpenConvocacoes) {
+          const nextConvocacoes = convocacoes.map((c) =>
+            c.student_id === student.student_id &&
+            (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+            c.status !== 'CONCLUIDA' &&
+            c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+              ? {
+                  ...c,
+                  status: 'ENCAMINHADA_CONSELHO_TUTELAR' as const,
+                  encaminhadoConselhoTutelarAt: now,
+                  updated_at: now,
+                }
+              : c
+          );
+          await saveConvocacoes(session.accessToken, driveCtx, nextConvocacoes);
+          setConvocacoes(nextConvocacoes);
+        }
+      }
 
       const updatedStudent = await syncDocForStudent(
         student,
@@ -749,14 +814,324 @@ export default function App() {
       showToast(
         'success',
         marcarResolvido
-          ? `Alerta de ${student.nome_completo} resolvido e registrado no Google Doc.`
-          : `Encaminhamento para ${student.nome_completo} registrado e sincronizado.`
+          ? `Alerta de ${student.nome_completo} concluído e registrado no Google Doc.`
+          : `Encaminhamento para ${student.nome_completo} registrado e sincronizado no Google Drive.`
       );
     } catch (err) {
       handleApiError(err);
       throw err;
     }
   };
+
+  const handleForwardAlertToConselhoTutelar = async (params: {
+    student: Student;
+    descricao: string;
+    dataAtendimento: string;
+  }) => {
+    if (!session || !driveCtx) return;
+    const shiftKey = `${anoLetivo}_${params.student.turno}`;
+    const shiftIds = driveCtx.shiftIds[shiftKey];
+    if (!shiftIds) return;
+
+    try {
+      const bundle = shiftBundles[shiftKey] || currentBundle;
+      const metrics = getCyclicAlertMetrics(
+        params.student.student_id,
+        bundle.occurrences,
+        bundle.auditLogs,
+        alertThreshold
+      );
+      const now = new Date().toISOString();
+      const logEntry: AlertResetLog = {
+        reset_id: generateUuid(),
+        student_id: params.student.student_id,
+        student_name: params.student.nome_completo,
+        turma: params.student.turma,
+        turno: params.student.turno,
+        ano_letivo: anoLetivo,
+        contagem_anterior: metrics.effectiveCount,
+        administrador_responsavel: userDisplayName,
+        justificativa: params.descricao,
+        tipo_encaminhamento: 'Encaminhamento ao Conselho Tutelar / Rede de Proteção',
+        data_atendimento: params.dataAtendimento,
+        resolvido: true,
+        ciclo_coberto_ate: computeNextCoveredCycleCount(
+          metrics.totalOccurrences,
+          metrics.coveredOccurrences,
+          alertThreshold
+        ),
+        reset_at: now,
+      };
+
+      const nextLogs = [...bundle.auditLogs, logEntry];
+      await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: { ...bundle, auditLogs: nextLogs },
+      }));
+
+      // Encerra eventuais convocações abertas desse estudante na Agenda
+      const hasOpenConvocacoes = convocacoes.some(
+        (c) =>
+          c.student_id === params.student.student_id &&
+          (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+          c.status !== 'CONCLUIDA' &&
+          c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+      );
+      if (hasOpenConvocacoes) {
+        const nextConvocacoes = convocacoes.map((c) =>
+          c.student_id === params.student.student_id &&
+          (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+          c.status !== 'CONCLUIDA' &&
+          c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+            ? {
+                ...c,
+                status: 'ENCAMINHADA_CONSELHO_TUTELAR' as const,
+                encaminhadoConselhoTutelarAt: now,
+                updated_at: now,
+              }
+            : c
+        );
+        await saveConvocacoes(session.accessToken, driveCtx, nextConvocacoes);
+        setConvocacoes(nextConvocacoes);
+      }
+
+      const updatedStudent = await syncDocForStudent(
+        params.student,
+        bundle.occurrences,
+        params.student.turno,
+        nextLogs
+      );
+      const nextStudents = bundle.students.map((s) =>
+        s.student_id === updatedStudent.student_id ? updatedStudent : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: {
+          ...bundle,
+          students: nextStudents,
+          auditLogs: nextLogs,
+        },
+      }));
+      if (dossierStudent?.student_id === updatedStudent.student_id) {
+        setDossierStudent(updatedStudent);
+      }
+
+      showToast(
+        'success',
+        `Caso de ${params.student.nome_completo} encaminhado ao Conselho Tutelar e alerta encerrado.`
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleConcludeConvocacao = async (record: ConvocacaoRecord) => {
+    if (!session || !driveCtx) return;
+    const targetTurno = record.student_turno;
+    const shiftKey = `${anoLetivo}_${targetTurno}`;
+
+    try {
+      let bundle = shiftBundles[shiftKey];
+      let shiftIds = driveCtx.shiftIds[shiftKey];
+      if (!bundle || !shiftIds) {
+        const loaded = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          targetTurno
+        );
+        shiftIds = loaded.shiftIds;
+        bundle = {
+          students: loaded.students,
+          occurrences: loaded.occurrences,
+          auditLogs: loaded.auditLogs,
+          atrasos: loaded.atrasos,
+        };
+      }
+
+      const metrics = getCyclicAlertMetrics(
+        record.student_id,
+        bundle.occurrences,
+        bundle.auditLogs,
+        alertThreshold
+      );
+      if (metrics.effectiveCount < alertThreshold) return;
+
+      const now = new Date().toISOString();
+      const logEntry: AlertResetLog = {
+        reset_id: generateUuid(),
+        student_id: record.student_id,
+        student_name: record.student_name,
+        turma: record.turma,
+        turno: targetTurno,
+        ano_letivo: anoLetivo,
+        contagem_anterior: metrics.effectiveCount,
+        administrador_responsavel: userDisplayName,
+        justificativa: `Atendimento concluído na Agenda de Convocações (${record.setor} · ${record.responsavelConvocado}).`,
+        tipo_encaminhamento: 'Atendimento Concluído (Agenda de Convocações)',
+        data_atendimento: record.dataAtendimento || now.slice(0, 10),
+        resolvido: true,
+        ciclo_coberto_ate: computeNextCoveredCycleCount(
+          metrics.totalOccurrences,
+          metrics.coveredOccurrences,
+          alertThreshold
+        ),
+        convocacao_id: record.id,
+        reset_at: now,
+      };
+
+      const nextLogs = [...bundle.auditLogs, logEntry];
+      await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+
+      let nextStudents = bundle.students;
+      const targetStudent = bundle.students.find(
+        (s) => s.student_id === record.student_id
+      );
+      if (targetStudent) {
+        const updatedStudent = await syncDocForStudent(
+          targetStudent,
+          bundle.occurrences,
+          targetTurno,
+          nextLogs
+        );
+        nextStudents = bundle.students.map((s) =>
+          s.student_id === updatedStudent.student_id ? updatedStudent : s
+        );
+        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+        if (dossierStudent?.student_id === updatedStudent.student_id) {
+          setDossierStudent(updatedStudent);
+        }
+      }
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: {
+          ...bundle,
+          students: nextStudents,
+          auditLogs: nextLogs,
+        },
+      }));
+      showToast(
+        'success',
+        `Atendimento concluído e alerta ativo de ${record.student_name} encerrado.`
+      );
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleForwardConvocacaoToConselhoTutelar = async (
+    record: ConvocacaoRecord,
+    observacao?: string
+  ) => {
+    if (!session || !driveCtx) return;
+    const targetTurno = record.student_turno;
+    const shiftKey = `${anoLetivo}_${targetTurno}`;
+
+    try {
+      let bundle = shiftBundles[shiftKey];
+      let shiftIds = driveCtx.shiftIds[shiftKey];
+      if (!bundle || !shiftIds) {
+        const loaded = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          targetTurno
+        );
+        shiftIds = loaded.shiftIds;
+        bundle = {
+          students: loaded.students,
+          occurrences: loaded.occurrences,
+          auditLogs: loaded.auditLogs,
+          atrasos: loaded.atrasos,
+        };
+      }
+
+      const metrics = getCyclicAlertMetrics(
+        record.student_id,
+        bundle.occurrences,
+        bundle.auditLogs,
+        alertThreshold
+      );
+      const now = new Date().toISOString();
+      const logEntry: AlertResetLog = {
+        reset_id: generateUuid(),
+        student_id: record.student_id,
+        student_name: record.student_name,
+        turma: record.turma,
+        turno: targetTurno,
+        ano_letivo: anoLetivo,
+        contagem_anterior: metrics.effectiveCount,
+        administrador_responsavel: userDisplayName,
+        justificativa:
+          observacao?.trim() ||
+          `Encaminhamento ao Conselho Tutelar após ${record.numeroConvocacao}ª convocação sem comparecimento/resposta (${record.setor}).`,
+        tipo_encaminhamento: 'Encaminhamento ao Conselho Tutelar / Rede de Proteção',
+        data_atendimento: now.slice(0, 10),
+        resolvido: true,
+        ciclo_coberto_ate: computeNextCoveredCycleCount(
+          metrics.totalOccurrences,
+          metrics.coveredOccurrences,
+          alertThreshold
+        ),
+        convocacao_id: record.id,
+        reset_at: now,
+      };
+
+      const nextLogs = [...bundle.auditLogs, logEntry];
+      await saveAuditLogsJson(session.accessToken, shiftIds, nextLogs);
+
+      let nextStudents = bundle.students;
+      const targetStudent = bundle.students.find(
+        (s) => s.student_id === record.student_id
+      );
+      if (targetStudent) {
+        const updatedStudent = await syncDocForStudent(
+          targetStudent,
+          bundle.occurrences,
+          targetTurno,
+          nextLogs
+        );
+        nextStudents = bundle.students.map((s) =>
+          s.student_id === updatedStudent.student_id ? updatedStudent : s
+        );
+        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+        if (dossierStudent?.student_id === updatedStudent.student_id) {
+          setDossierStudent(updatedStudent);
+        }
+      }
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: {
+          ...bundle,
+          students: nextStudents,
+          auditLogs: nextLogs,
+        },
+      }));
+      showToast(
+        'success',
+        `Convocação de ${record.student_name} encaminhada ao Conselho Tutelar e registrada nas Estatísticas.`
+      );
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleRedirectToConvocacoes = useCallback(
+    (student: Student) => {
+      if (student.turno !== turno) {
+        void handleChangeTurno(student.turno);
+      }
+      setPreselectedConvocacaoStudentId(student.student_id);
+      setActiveModule('convocacoes');
+    },
+    [turno]
+  );
 
   const handleManualDocSync = async (student: Student) => {
     if (!session || !driveCtx) return;
@@ -1264,6 +1639,7 @@ export default function App() {
   };
 
   // Registra atraso e aplica regra automática: a cada 3 atrasos não convertidos, gera ocorrência Art. 219 Inciso I
+  // Regra crítica: a data do atraso (inclusive o 3º, 6º, 9º...) é sempre salva FIRST no JSON antes da ocorrência/Google Doc.
   const handleRegisterAtraso = async (
     student: Student,
     date: string,
@@ -1274,106 +1650,144 @@ export default function App() {
     const shiftIds = driveCtx.shiftIds[shiftKey];
     if (!shiftIds) return { autoCreatedOccurrence: false };
 
+    const bundle = shiftBundles[shiftKey] || currentBundle;
+    const now = new Date().toISOString();
+    const newDelay: AtrasoRecord = {
+      atraso_id: generateUuid(),
+      student_id: student.student_id,
+      student_name: student.nome_completo,
+      turma: student.turma,
+      turno: student.turno,
+      ano_letivo: anoLetivo,
+      data: date,
+      observacao,
+      registrado_por: userDisplayName,
+      created_at: now,
+    };
+
+    // ETAPA 1: Salvar imediatamente a data do atraso em base_atrasos.json (nunca reverter)
+    const savedAtrasos = [...bundle.atrasos, newDelay];
     try {
-      const bundle = shiftBundles[shiftKey] || currentBundle;
-      const now = new Date().toISOString();
-      const newDelay: AtrasoRecord = {
-        atraso_id: generateUuid(),
-        student_id: student.student_id,
-        student_name: student.nome_completo,
-        turma: student.turma,
-        turno: student.turno,
-        ano_letivo: anoLetivo,
-        data: date,
-        observacao,
-        registrado_por: userDisplayName,
-        created_at: now,
-      };
-
-      let nextAtrasos = [...bundle.atrasos, newDelay];
-      const unconvertedForStudent = nextAtrasos
-        .filter((a) => a.student_id === student.student_id && !a.convertido_em_ocorrencia_id)
-        .sort((a, b) => a.data.localeCompare(b.data));
-
-      if (unconvertedForStudent.length >= 3) {
-        const threeDelays = unconvertedForStudent.slice(0, 3);
-        const convertedIds = new Set(threeDelays.map((d) => d.atraso_id));
-        const formattedDates = threeDelays.map((d) => formatDateBr(d.data)).join(', ');
-        const newOccurrenceId = generateUuid();
-
-        const autoOcc: Occurrence = {
-          occurrence_id: newOccurrenceId,
-          student_id: student.student_id,
-          ano_letivo: anoLetivo,
-          turno: student.turno,
-          turma: student.turma,
-          data: date,
-          classificacao: 'LEVE',
-          artigo: 'Art. 219',
-          inciso: 'I',
-          texto_regimento: 'chegar atrasado às aulas;',
-          relato: `Acúmulo de 3 atrasos registrados nas datas: ${formattedDates}.`,
-          medida_aplicada:
-            'Advertência verbal e registro em instrumento próprio da unidade escolar (Art. 221, I e II).',
-          responsavel_registro: userDisplayName,
-          created_at: now,
-          updated_at: now,
-        };
-
-        nextAtrasos = nextAtrasos.map((a) =>
-          convertedIds.has(a.atraso_id)
-            ? { ...a, convertido_em_ocorrencia_id: newOccurrenceId }
-            : a
-        );
-        const nextOccurrences = [...bundle.occurrences, autoOcc];
-
-        await Promise.all([
-          saveAtrasosJson(session.accessToken, shiftIds, nextAtrasos),
-          saveOccurrencesJson(session.accessToken, shiftIds, nextOccurrences),
-        ]);
-
-        const updatedStudent = await syncDocForStudent(
-          student,
-          nextOccurrences,
-          student.turno,
-          bundle.auditLogs
-        );
-        const nextStudents = bundle.students.map((s) =>
-          s.student_id === updatedStudent.student_id ? updatedStudent : s
-        );
-        await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
-
-        setShiftBundles((prev) => ({
-          ...prev,
-          [shiftKey]: {
-            ...bundle,
-            students: nextStudents,
-            occurrences: nextOccurrences,
-            atrasos: nextAtrasos,
-          },
-        }));
-
-        showToast(
-          'success',
-          `3º atraso de ${student.nome_completo}: ocorrência gerada automaticamente (Art. 219, Inciso I).`
-        );
-        return { autoCreatedOccurrence: true };
-      }
-
-      await saveAtrasosJson(session.accessToken, shiftIds, nextAtrasos);
+      await saveAtrasosJson(session.accessToken, shiftIds, savedAtrasos);
       setShiftBundles((prev) => ({
         ...prev,
-        [shiftKey]: { ...bundle, atrasos: nextAtrasos },
+        [shiftKey]: { ...bundle, atrasos: savedAtrasos },
       }));
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+
+    const unconvertedForStudent = savedAtrasos
+      .filter((a) => a.student_id === student.student_id && !a.convertido_em_ocorrencia_id)
+      .sort((a, b) => a.data.localeCompare(b.data));
+
+    if (unconvertedForStudent.length < 3) {
       showToast(
         'success',
         `Atraso de ${student.nome_completo} (${formatDateBr(date)}) registrado (${unconvertedForStudent.length}/3).`
       );
       return { autoCreatedOccurrence: false };
-    } catch (err) {
-      handleApiError(err);
-      throw err;
     }
+
+    // ETAPA 2: Disparar ocorrência automática (Art. 219 — Inciso I) de forma isolada
+    const threeDelays = unconvertedForStudent.slice(0, 3);
+    const convertedIds = new Set(threeDelays.map((d) => d.atraso_id));
+    const formattedDates = threeDelays.map((d) => formatDateBr(d.data)).join(', ');
+    const newOccurrenceId = generateUuid();
+
+    const autoOcc: Occurrence = {
+      occurrence_id: newOccurrenceId,
+      student_id: student.student_id,
+      ano_letivo: anoLetivo,
+      turno: student.turno,
+      turma: student.turma,
+      data: date,
+      classificacao: 'LEVE',
+      artigo: 'Art. 219',
+      inciso: 'I',
+      texto_regimento: 'chegar atrasado às aulas;',
+      relato: `Acúmulo de 3 atrasos registrados nas datas: ${formattedDates}.`,
+      medida_aplicada:
+        'Advertência verbal e registro em instrumento próprio da unidade escolar (Art. 221, I e II).',
+      responsavel_registro: userDisplayName,
+      created_at: now,
+      updated_at: now,
+    };
+
+    const nextOccurrences = [...bundle.occurrences, autoOcc];
+    const convertedAtrasos = savedAtrasos.map((a) =>
+      convertedIds.has(a.atraso_id)
+        ? { ...a, convertido_em_ocorrencia_id: newOccurrenceId }
+        : a
+    );
+
+    try {
+      await saveOccurrencesJson(session.accessToken, shiftIds, nextOccurrences);
+      await saveAtrasosJson(session.accessToken, shiftIds, convertedAtrasos);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: {
+          ...bundle,
+          occurrences: nextOccurrences,
+          atrasos: convertedAtrasos,
+        },
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha externa';
+      if (msg === 'AUTH_EXPIRED') {
+        handleApiError(err);
+      } else {
+        showToast(
+          'error',
+          `A 3ª data de atraso foi salva com sucesso, mas houve falha ao gerar a ocorrência automática: ${msg}`
+        );
+      }
+      return { autoCreatedOccurrence: false };
+    }
+
+    // ETAPA 3: Sincronizar Google Doc sem nunca perder o atraso nem a ocorrência já salvos
+    try {
+      const updatedStudent = await syncDocForStudent(
+        student,
+        nextOccurrences,
+        student.turno,
+        bundle.auditLogs
+      );
+      const nextStudents = bundle.students.map((s) =>
+        s.student_id === updatedStudent.student_id ? updatedStudent : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: {
+          ...bundle,
+          students: nextStudents,
+          occurrences: nextOccurrences,
+          atrasos: convertedAtrasos,
+        },
+      }));
+      if (dossierStudent?.student_id === updatedStudent.student_id) {
+        setDossierStudent(updatedStudent);
+      }
+      showToast(
+        'success',
+        `3º atraso de ${student.nome_completo}: ocorrência gerada automaticamente (Art. 219, Inciso I) e Google Doc atualizado.`
+      );
+    } catch (docErr) {
+      const msg = docErr instanceof Error ? docErr.message : 'Falha na sincronização';
+      if (msg === 'AUTH_EXPIRED') {
+        handleApiError(docErr);
+      } else {
+        showToast(
+          'error',
+          `3º atraso e ocorrência Art. 219 (Inciso I) salvos no Drive, mas houve falha ao sincronizar o Google Doc: ${msg}`
+        );
+      }
+    }
+
+    return { autoCreatedOccurrence: true };
   };
 
   const handleDeleteAtraso = async (atraso: AtrasoRecord) => {
@@ -1663,7 +2077,11 @@ export default function App() {
           userDisplayName={userDisplayName}
           userRole={userRole}
           permissions={permissions}
+          preselectedStudentId={preselectedConvocacaoStudentId}
+          onConsumePreselectedStudent={() => setPreselectedConvocacaoStudentId(null)}
           onSaveConvocacoes={handleSaveConvocacoes}
+          onConcludeConvocacao={handleConcludeConvocacao}
+          onForwardToConselhoTutelar={handleForwardConvocacaoToConselhoTutelar}
           onOpenDossierById={handleOpenDossierById}
         />
       )}
@@ -1692,12 +2110,15 @@ export default function App() {
           students={currentBundle.students}
           occurrences={currentBundle.occurrences}
           auditLogs={currentBundle.auditLogs}
+          convocacoes={convocacoes}
           alertThreshold={alertThreshold}
           userDisplayName={userDisplayName}
           userRole={userRole}
           permissions={permissions}
           getEffectiveAlertCount={getEffectiveAlertCount}
           onResolveAlert={handleResolveAlert}
+          onForwardToConselhoTutelar={handleForwardAlertToConselhoTutelar}
+          onRedirectToConvocacoes={handleRedirectToConvocacoes}
           onOpenDossier={handleOpenDossier}
         />
       )}
@@ -1729,6 +2150,7 @@ export default function App() {
           integralStudents={integralBundle.students}
           integralOccurrences={integralBundle.occurrences}
           integralAuditLogs={integralBundle.auditLogs}
+          convocacoes={convocacoes}
           isLoadingAmbos={isLoadingAmbos}
           onLoadBothShifts={handleLoadBothShifts}
           alertThreshold={alertThreshold}
@@ -1818,10 +2240,6 @@ export default function App() {
           permissions.visualizarAcompanhamentoSetorial ||
           permissions.gerenciarAcompanhamentoSetorial
         }
-        canManageAcompanhamentos={
-          userRole === 'ADMIN' || permissions.gerenciarAcompanhamentoSetorial
-        }
-        onUpdateAcompanhamentos={handleUpdateStudentAcompanhamentos}
         onSyncDoc={handleManualDocSync}
         onSaveHistoryAnoAnterior={handleSaveHistoryAnoAnterior}
         onOpenResetAlert={() => {

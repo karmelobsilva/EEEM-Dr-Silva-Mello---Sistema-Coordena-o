@@ -14,16 +14,22 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, Printer } from 'lucide-react';
+import { CalendarDays, Download, Gavel, Printer, ShieldAlert } from 'lucide-react';
 import {
   AlertResetLog,
   ClassificacaoOcorrencia,
+  ConvocacaoRecord,
   Occurrence,
   Student,
   Turno,
   UserPermissions,
   UserRole,
 } from '../types/school';
+import {
+  classifySuspensionDays,
+  getCyclicAlertMetrics,
+  isConselhoTutelarLog,
+} from '../lib/alerts';
 import { formatDateBr } from '../lib/normalizers';
 
 interface StatisticsModuleProps {
@@ -37,6 +43,7 @@ interface StatisticsModuleProps {
   integralStudents: Student[];
   integralOccurrences: Occurrence[];
   integralAuditLogs: AlertResetLog[];
+  convocacoes?: ConvocacaoRecord[];
   isLoadingAmbos: boolean;
   onLoadBothShifts: () => Promise<void>;
   alertThreshold: number;
@@ -74,6 +81,15 @@ const MESES_PT = [
   'Dez',
 ];
 
+const WEEKDAY_BUCKETS = [
+  { dayIndex: 1, dia: 'Segunda' },
+  { dayIndex: 2, dia: 'Terça' },
+  { dayIndex: 3, dia: 'Quarta' },
+  { dayIndex: 4, dia: 'Quinta' },
+  { dayIndex: 5, dia: 'Sexta' },
+  { dayIndex: 6, dia: 'Sábado' },
+] as const;
+
 export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
   anoLetivo,
   availableYears,
@@ -85,6 +101,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
   integralStudents,
   integralOccurrences,
   integralAuditLogs,
+  convocacoes = [],
   isLoadingAmbos,
   onLoadBothShifts,
   alertThreshold,
@@ -157,29 +174,18 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
     endDate,
   ]);
 
-  // Cálculo de alertas ativos respeitando o último reset de cada estudante
+  // Cálculo de alertas ativos respeitando o limiar cíclico de cada estudante
   const studentsInAlert = useMemo(() => {
-    const lastResetMap = new Map<string, string>();
-    for (const log of combinedAuditLogs) {
-      if (log.resolvido === false) continue;
-      const prev = lastResetMap.get(log.student_id);
-      if (!prev || log.reset_at > prev) {
-        lastResetMap.set(log.student_id, log.reset_at);
-      }
-    }
-
-    const counts = new Map<string, number>();
-    for (const occ of combinedOccurrences) {
-      const lastReset = lastResetMap.get(occ.student_id);
-      if (!lastReset || occ.created_at > lastReset) {
-        counts.set(occ.student_id, (counts.get(occ.student_id) || 0) + 1);
-      }
-    }
-
     let totalAlerts = 0;
     for (const st of combinedStudents) {
       if (filterTurma !== 'TODAS' && st.turma !== filterTurma) continue;
-      if ((counts.get(st.student_id) || 0) >= alertThreshold) {
+      const metrics = getCyclicAlertMetrics(
+        st.student_id,
+        combinedOccurrences,
+        combinedAuditLogs,
+        alertThreshold
+      );
+      if (metrics.effectiveCount >= alertThreshold) {
         totalAlerts += 1;
       }
     }
@@ -197,12 +203,47 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
     let graves = 0;
     let infracionais = 0;
     let relatos = 0;
+    let suspensoes2Dias = 0;
+    let suspensoes5Dias = 0;
+
     for (const occ of filteredOccurrences) {
       if (occ.classificacao === 'LEVE') leves += 1;
       else if (occ.classificacao === 'GRAVE') graves += 1;
       else if (occ.classificacao === 'INFRACIONAL') infracionais += 1;
       else if (occ.classificacao === 'RELATO') relatos += 1;
+
+      const susp = classifySuspensionDays(occ);
+      if (susp === 2) suspensoes2Dias += 1;
+      else if (susp === 5) suspensoes5Dias += 1;
     }
+
+    const linkedConvocacaoIds = new Set<string>();
+    let conselhoTutelar = 0;
+
+    for (const log of combinedAuditLogs) {
+      if (!isConselhoTutelarLog(log)) continue;
+      if (filterTurma !== 'TODAS' && log.turma !== filterTurma) continue;
+      if (filterStudentId !== 'TODOS' && log.student_id !== filterStudentId) continue;
+      const logDate = log.data_atendimento || log.reset_at.slice(0, 10);
+      if (startDate && logDate < startDate) continue;
+      if (endDate && logDate > endDate) continue;
+      conselhoTutelar += 1;
+      if (log.convocacao_id) linkedConvocacaoIds.add(log.convocacao_id);
+    }
+
+    for (const c of convocacoes) {
+      if (c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR') continue;
+      if (linkedConvocacaoIds.has(c.id)) continue;
+      if (c.ano_letivo && c.ano_letivo !== anoLetivo) continue;
+      if (filterTurno !== 'Ambos' && c.student_turno !== filterTurno) continue;
+      if (filterTurma !== 'TODAS' && c.turma !== filterTurma) continue;
+      if (filterStudentId !== 'TODOS' && c.student_id !== filterStudentId) continue;
+      const refDate = (c.encaminhadoConselhoTutelarAt || c.updated_at).slice(0, 10);
+      if (startDate && refDate < startDate) continue;
+      if (endDate && refDate > endDate) continue;
+      conselhoTutelar += 1;
+    }
+
     return {
       total: filteredOccurrences.length,
       leves,
@@ -210,8 +251,22 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
       infracionais,
       relatos,
       alertas: studentsInAlert,
+      suspensoes2Dias,
+      suspensoes5Dias,
+      conselhoTutelar,
     };
-  }, [filteredOccurrences, studentsInAlert]);
+  }, [
+    filteredOccurrences,
+    studentsInAlert,
+    combinedAuditLogs,
+    convocacoes,
+    anoLetivo,
+    filterTurno,
+    filterTurma,
+    filterStudentId,
+    startDate,
+    endDate,
+  ]);
 
   const pieData = useMemo(() => {
     const items: Array<{
@@ -242,6 +297,20 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
       .map(([turma, total]) => ({ turma, total }))
       .sort((a, b) => a.turma.localeCompare(b.turma, 'pt-BR'));
   }, [filteredOccurrences, filterTurno]);
+
+  const weekdayChartData = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const occ of filteredOccurrences) {
+      const [y, m, d] = occ.data.split('-').map(Number);
+      if (!y || !m || !d) continue;
+      const dayOfWeek = new Date(y, m - 1, d).getDay();
+      counts.set(dayOfWeek, (counts.get(dayOfWeek) || 0) + 1);
+    }
+    return WEEKDAY_BUCKETS.map((b) => ({
+      dia: b.dia,
+      ocorrencias: counts.get(b.dayIndex) || 0,
+    }));
+  }, [filteredOccurrences]);
 
   const monthlyData = useMemo(() => {
     const counts = new Array(12).fill(0) as number[];
@@ -560,6 +629,60 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
         </div>
       </section>
 
+      {/* Cards Destacados: Suspensões (2 e 5 dias) e Conselho Tutelar */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="flex items-center justify-between rounded-xl border border-orange-200 bg-orange-50/50 p-5">
+          <div>
+            <p className="text-xs font-semibold text-orange-900">
+              Suspensões de 2 dias
+            </p>
+            <p className="mt-1 font-display text-3xl font-bold text-[#EA580C] tabular-nums">
+              {kpis.suspensoes2Dias}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#475569]">
+              Medidas regimentais de até 02 dias letivos
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-orange-100 text-[#EA580C] shrink-0">
+            <ShieldAlert className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50/50 p-5">
+          <div>
+            <p className="text-xs font-semibold text-red-900">
+              Suspensões de 5 dias
+            </p>
+            <p className="mt-1 font-display text-3xl font-bold text-[#DC2626] tabular-nums">
+              {kpis.suspensoes5Dias}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#475569]">
+              Medidas regimentais de 05 dias letivos
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-red-100 text-[#DC2626] shrink-0">
+            <ShieldAlert className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl border border-[#1C2F57]/25 bg-[#1C2F57]/[0.03] p-5">
+          <div>
+            <p className="text-xs font-semibold text-[#1C2F57]">
+              Encaminhamentos ao Conselho Tutelar
+            </p>
+            <p className="mt-1 font-display text-3xl font-bold text-[#1C2F57] tabular-nums">
+              {kpis.conselhoTutelar}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#475569]">
+              Total encaminhado via Alertas e Convocações
+            </p>
+          </div>
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#1C2F57] text-white shrink-0">
+            <Gavel className="h-5 w-5 text-[#F08A1D]" />
+          </div>
+        </div>
+      </section>
+
       {/* Gráficos Principais */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-5">
@@ -624,33 +747,64 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
         </div>
       </section>
 
-      {/* Evolução Mensal */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-5">
-        <h2 className="font-display text-sm font-bold text-[#0F172A]">
-          Evolução Mensal de Ocorrências ({anoLetivo})
-        </h2>
-        <p className="text-xs text-[#475569]">
-          Distribuição temporal ao longo do calendário escolar
-        </p>
+      {/* Ocorrências por Dia da Semana + Evolução Mensal */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-5">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-[#F08A1D]" />
+            <h2 className="font-display text-sm font-bold text-[#0F172A]">
+              Ocorrências por Dia da Semana
+            </h2>
+          </div>
+          <p className="text-xs text-[#475569]">
+            Distribuição semanal de Segunda a Sábado
+          </p>
 
-        <div className="mt-4 h-64">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={monthlyData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
-              <Tooltip />
-              <Area
-                type="monotone"
-                dataKey="ocorrencias"
-                name="Ocorrências"
-                stroke="#F08A1D"
-                strokeWidth={2}
-                fill="#F08A1D"
-                fillOpacity={0.18}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+          <div className="mt-4 h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={weekdayChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                <XAxis dataKey="dia" tick={{ fontSize: 11, fill: '#475569' }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
+                <Tooltip />
+                <Bar
+                  dataKey="ocorrencias"
+                  name="Ocorrências"
+                  fill="#F08A1D"
+                  radius={[6, 6, 0, 0]}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-7">
+          <h2 className="font-display text-sm font-bold text-[#0F172A]">
+            Evolução Mensal de Ocorrências ({anoLetivo})
+          </h2>
+          <p className="text-xs text-[#475569]">
+            Distribuição temporal ao longo do calendário escolar
+          </p>
+
+          <div className="mt-4 h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={monthlyData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                <XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#475569' }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
+                <Tooltip />
+                <Area
+                  type="monotone"
+                  dataKey="ocorrencias"
+                  name="Ocorrências"
+                  stroke="#1C2F57"
+                  strokeWidth={2}
+                  fill="#1C2F57"
+                  fillOpacity={0.14}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       </section>
 
