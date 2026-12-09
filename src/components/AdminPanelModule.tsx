@@ -43,6 +43,10 @@ const PERMISSION_LABELS: Array<{ key: keyof UserPermissions; label: string }> = 
   { key: 'exportarRelatorios', label: 'Exportar Relatórios' },
   { key: 'gerenciarCalendario', label: 'Gerenciar Calendário' },
   { key: 'pode_reservar_espacos', label: 'Reservar Espaços' },
+  { key: 'visualizarAcompanhamentoSetorial', label: 'Ver Acompanhamento Setorial' },
+  { key: 'gerenciarAcompanhamentoSetorial', label: 'Gerenciar APOIE / AEE / Pedagógico' },
+  { key: 'gerenciarConvocacoes', label: 'Gerenciar Convocações e Agenda' },
+  { key: 'registrarAtrasos', label: 'Registrar Atrasos' },
 ];
 
 export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({

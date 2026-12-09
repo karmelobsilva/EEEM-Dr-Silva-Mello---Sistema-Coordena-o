@@ -12,12 +12,21 @@ import {
   Play,
   Plus,
   Search,
+  Shield,
+  Sparkles,
   Trash2,
   Upload,
   UserPlus,
   X,
 } from 'lucide-react';
-import { Student, StudentContact, Turno } from '../types/school';
+import {
+  AcompanhamentoSetorial,
+  Student,
+  StudentContact,
+  Turno,
+  UserPermissions,
+  UserRole,
+} from '../types/school';
 import {
   formatDateBr,
   generateUuid,
@@ -36,16 +45,31 @@ interface BatchErrorItem {
   error: string;
 }
 
+const ALL_SETORES: AcompanhamentoSetorial[] = ['APOIE', 'AEE', 'PEDAGÓGICO'];
+
+const SETOR_TAG_STYLES: Record<AcompanhamentoSetorial, string> = {
+  AEE: 'border-purple-200 bg-purple-100 text-purple-900',
+  APOIE: 'border-teal-200 bg-teal-100 text-teal-900',
+  PEDAGÓGICO: 'border-amber-200 bg-amber-100 text-amber-900',
+};
+
 interface StudentsManagerModuleProps {
   anoLetivo: string;
   turno: Turno;
   accessToken: string | null;
   students: Student[];
+  userRole: UserRole;
+  permissions: UserPermissions;
   onSaveStudent: (
     student: Student,
     previousStudent?: Student,
     syncDoc?: boolean
   ) => Promise<void>;
+  onUpdateAcompanhamentos: (
+    student: Student,
+    next: AcompanhamentoSetorial[]
+  ) => Promise<void>;
+  onBatchTagAee: (studentIds: string[]) => Promise<number>;
   onBatchSaveStudentsJson: (newStudents: Student[]) => Promise<Student[]>;
   onSyncStudentsBatch: (
     batch: Student[]
@@ -69,15 +93,28 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   turno,
   accessToken,
   students,
+  userRole,
+  permissions,
   onSaveStudent,
+  onUpdateAcompanhamentos,
+  onBatchTagAee,
   onBatchSaveStudentsJson,
   onSyncStudentsBatch,
   onDeleteStudent,
   onOpenDossier,
 }) => {
+  const isAdmin = userRole === 'ADMIN';
+  const canViewSectors =
+    isAdmin ||
+    permissions.visualizarAcompanhamentoSetorial ||
+    permissions.gerenciarAcompanhamentoSetorial;
+  const canManageSectors = isAdmin || permissions.gerenciarAcompanhamentoSetorial;
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const aeeFileInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState('');
   const [filterTurma, setFilterTurma] = useState('TODAS');
+  const [filterSetor, setFilterSetor] = useState<'TODOS' | AcompanhamentoSetorial>('TODOS');
 
   // Formulário individual
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
@@ -91,10 +128,17 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   const [pai, setPai] = useState('');
   const [enderecoUnificado, setEnderecoUnificado] = useState('');
   const [fotoUrl, setFotoUrl] = useState('');
+  const [acompanhamentos, setAcompanhamentos] = useState<AcompanhamentoSetorial[]>([]);
   const [contatos, setContatos] = useState<StudentContact[]>([
     { nome: '', telefone: '', parentesco: 'Mãe' },
   ]);
   const [syncDocOnSave, setSyncDocOnSave] = useState(true);
+
+  // Importação em lote para AEE
+  const [aeeMatches, setAeeMatches] = useState<Student[]>([]);
+  const [aeeUnmatchedNames, setAeeUnmatchedNames] = useState<string[]>([]);
+  const [aeeImportError, setAeeImportError] = useState<string | null>(null);
+  const [isSavingAeeBatch, setIsSavingAeeBatch] = useState(false);
 
   // Importador em lote (.xlsx / .csv)
   const [importPreview, setImportPreview] = useState<
@@ -141,6 +185,11 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     return students
       .filter((s) => (filterTurma === 'TODAS' ? true : s.turma === filterTurma))
       .filter((s) =>
+        filterSetor === 'TODOS'
+          ? true
+          : (s.acompanhamentos || []).includes(filterSetor)
+      )
+      .filter((s) =>
         !q
           ? true
           : s.nome_completo.toLowerCase().includes(q) ||
@@ -153,7 +202,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           a.turma.localeCompare(b.turma, 'pt-BR') ||
           a.nome_completo.localeCompare(b.nome_completo, 'pt-BR')
       );
-  }, [students, filterTurma, search]);
+  }, [students, filterTurma, filterSetor, search]);
 
   const resetForm = () => {
     setEditingStudent(null);
@@ -167,6 +216,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     setPai('');
     setEnderecoUnificado('');
     setFotoUrl('');
+    setAcompanhamentos([]);
     setContatos([{ nome: '', telefone: '', parentesco: 'Mãe' }]);
   };
 
@@ -182,6 +232,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     setPai(st.filiacao.pai);
     setEnderecoUnificado(st.endereco_unificado || '');
     setFotoUrl(st.foto_url);
+    setAcompanhamentos(st.acompanhamentos ? [...st.acompanhamentos] : []);
     setContatos(
       st.contatos.length > 0
         ? st.contatos
@@ -220,6 +271,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
       foto_url: sanitizeExternalUrl(fotoUrl),
       foto_drive_id: editingStudent?.foto_drive_id,
       historico_2025: editingStudent?.historico_2025,
+      acompanhamentos: acompanhamentos.length > 0 ? acompanhamentos : undefined,
       google_doc_id: editingStudent?.google_doc_id,
       google_doc_url: editingStudent?.google_doc_url,
       created_at: editingStudent?.created_at || now,
@@ -227,6 +279,87 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     };
 
     setPendingSave(payload);
+  };
+
+  const handleAeeFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setAeeImportError(null);
+    setAeeMatches([]);
+    setAeeUnmatchedNames([]);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const sheetName = workbook.SheetNames[0];
+      if (!sheetName) {
+        setAeeImportError('Planilha AEE sem abas legíveis.');
+        return;
+      }
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[sheetName],
+        { defval: '' }
+      );
+      if (rows.length === 0) {
+        setAeeImportError('A planilha AEE está vazia.');
+        return;
+      }
+
+      const bySeges = new Map<string, Student>();
+      const byName = new Map<string, Student>();
+      for (const st of students) {
+        if (st.id_seges) {
+          bySeges.set(normalizeTextKey(st.id_seges), st);
+        }
+        byName.set(normalizeTextKey(st.nome_completo), st);
+      }
+
+      const matchedMap = new Map<string, Student>();
+      const unmatched: string[] = [];
+
+      for (const row of rows) {
+        let rawSeges = '';
+        let rawNome = '';
+        for (const [k, v] of Object.entries(row)) {
+          const nk = normalizeTextKey(k);
+          const sv = String(v ?? '').trim();
+          if (!sv) continue;
+          if (nk === 'idseges' || nk === 'seges' || nk === 'matricula') rawSeges = sv;
+          if (nk === 'nomecompleto' || nk === 'nome' || nk === 'estudante' || nk === 'aluno') {
+            rawNome = sv;
+          }
+        }
+        if (!rawNome && !rawSeges) {
+          const firstVal = String(Object.values(row)[0] ?? '').trim();
+          if (firstVal) rawNome = firstVal;
+        }
+
+        const found =
+          (rawSeges ? bySeges.get(normalizeTextKey(rawSeges)) : undefined) ||
+          (rawNome ? byName.get(normalizeTextKey(rawNome)) : undefined);
+
+        if (found) {
+          matchedMap.set(found.student_id, found);
+        } else if (rawNome || rawSeges) {
+          unmatched.push(rawNome || `SEGES ${rawSeges}`);
+        }
+      }
+
+      const matchedList = Array.from(matchedMap.values());
+      if (matchedList.length === 0) {
+        setAeeImportError(
+          `Nenhum estudante do turno ${turno} foi localizado na planilha (verifique ID_SEGES ou Nome_Completo).`
+        );
+      }
+      setAeeMatches(matchedList);
+      setAeeUnmatchedNames(unmatched);
+    } catch (err) {
+      setAeeImportError(
+        err instanceof Error ? err.message : 'Erro ao ler planilha AEE.'
+      );
+    } finally {
+      if (aeeFileInputRef.current) aeeFileInputRef.current.value = '';
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -392,7 +525,143 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Importação em Lote (.xlsx / .csv) */}
+      {/* Cabeçalho da Aba Estudantes */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="font-display text-lg font-bold text-[#1C2F57]">
+              Estudantes — {anoLetivo} ({turno})
+            </h1>
+            <p className="text-xs text-[#475569]">
+              Cadastro escolar, dossiês individuais e controle sigiloso de acompanhamento setorial (APOIE, AEE, PEDAGÓGICO).
+            </p>
+          </div>
+          {canViewSectors && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {ALL_SETORES.map((s) => {
+                const count = students.filter((st) =>
+                  (st.acompanhamentos || []).includes(s)
+                ).length;
+                return (
+                  <span
+                    key={s}
+                    className={`rounded-md border px-2.5 py-1 font-bold ${SETOR_TAG_STYLES[s]}`}
+                  >
+                    {s}: {count}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Importação em Lote para AEE (Uso Interno — Nunca vai ao Google Docs) */}
+      {canManageSectors && (
+        <section className="rounded-xl border border-purple-200 bg-white p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-purple-100 p-2.5 text-purple-800 shrink-0">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C2F57]">
+                  Importação em Lote para AEE (Atendimento Educacional Especializado)
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  Envie uma planilha (.xlsx/.csv) com colunas{' '}
+                  <span className="font-mono">Nome_Completo</span> ou{' '}
+                  <span className="font-mono">ID_SEGES</span> para marcar estudantes em AEE.
+                  Registro 100% sigiloso (não é gravado nos Google Docs).
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                ref={aeeFileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleAeeFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => aeeFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Importar Planilha AEE</span>
+              </button>
+            </div>
+          </div>
+
+          {aeeImportError && (
+            <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-[#DC2626]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{aeeImportError}</span>
+            </div>
+          )}
+
+          {aeeMatches.length > 0 && (
+            <div className="mt-4 rounded-xl border border-purple-200 bg-purple-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-purple-950">
+                  {aeeMatches.length} estudante(s) localizado(s) para receber a marcação AEE
+                  {aeeUnmatchedNames.length > 0
+                    ? ` · ${aeeUnmatchedNames.length} não localizado(s) neste turno`
+                    : ''}
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAeeMatches([]);
+                      setAeeUnmatchedNames([]);
+                    }}
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#475569]"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingAeeBatch}
+                    onClick={async () => {
+                      setIsSavingAeeBatch(true);
+                      try {
+                        await onBatchTagAee(aeeMatches.map((m) => m.student_id));
+                        setAeeMatches([]);
+                        setAeeUnmatchedNames([]);
+                      } finally {
+                        setIsSavingAeeBatch(false);
+                      }
+                    }}
+                    className="rounded-lg bg-purple-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-50"
+                  >
+                    {isSavingAeeBatch
+                      ? 'Aplicando marcação AEE...'
+                      : `Aplicar AEE em ${aeeMatches.length} Estudante(s)`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                {aeeMatches.map((m) => (
+                  <span
+                    key={m.student_id}
+                    className="rounded-md border border-purple-200 bg-white px-2 py-1 text-[11px] font-medium text-purple-950"
+                  >
+                    {m.nome_completo} ({m.turma})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Importação em Lote (.xlsx / .csv) - Apenas Admin */}
+      {isAdmin && (
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">
@@ -400,9 +669,9 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
               <FileSpreadsheet className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="font-display text-lg font-bold text-[#1C2F57]">
+              <h2 className="font-display text-base font-bold text-[#1C2F57]">
                 Importação em Lote via Planilha SEGES (.xlsx / .csv)
-              </h1>
+              </h2>
               <p className="text-xs text-[#475569]">
                 Etapa 1: gravação instantânea em{' '}
                 <span className="font-mono">base_estudantes.json</span> · Etapa 2:
@@ -642,8 +911,10 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           </div>
         )}
       </section>
+      )}
 
-      {/* Cadastro Individual / Edição / Transferência */}
+      {/* Cadastro Individual / Edição / Transferência - Apenas Admin */}
+      {isAdmin && (
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4">
           <div className="flex items-center gap-2.5">
@@ -877,6 +1148,54 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
             ))}
           </div>
 
+          {/* Acompanhamento Setorial (Uso Interno - Não vai ao Google Docs) */}
+          {canManageSectors && (
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C2F57]">
+                  <Shield className="h-3.5 w-3.5 text-[#F08A1D]" />
+                  <span>Acompanhamento Setorial (Seleção Múltipla)</span>
+                </span>
+                <span className="text-[11px] text-[#475569]">
+                  Sigiloso · Não sincronizado com Google Docs
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                {ALL_SETORES.map((setor) => {
+                  const checked = acompanhamentos.includes(setor);
+                  return (
+                    <label
+                      key={setor}
+                      className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F172A]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setAcompanhamentos((prev) =>
+                              prev.includes(setor) ? prev : [...prev, setor]
+                            );
+                          } else {
+                            setAcompanhamentos((prev) =>
+                              prev.filter((item) => item !== setor)
+                            );
+                          }
+                        }}
+                        className="h-4 w-4 accent-[#1C2F57]"
+                      />
+                      <span
+                        className={`rounded-md border px-2 py-0.5 text-[11px] ${SETOR_TAG_STYLES[setor]}`}
+                      >
+                        {setor}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <label className="flex items-center gap-2 text-xs text-[#0F172A]">
               <input
@@ -897,6 +1216,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           </div>
         </form>
       </section>
+      )}
 
       {/* Lista de Estudantes */}
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
@@ -911,6 +1231,23 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {canViewSectors && (
+              <select
+                value={filterSetor}
+                onChange={(e) =>
+                  setFilterSetor(e.target.value as 'TODOS' | AcompanhamentoSetorial)
+                }
+                className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1C2F57]"
+              >
+                <option value="TODOS">Todos os setores</option>
+                {ALL_SETORES.map((s) => (
+                  <option key={s} value={s}>
+                    Com {s}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <select
               value={filterTurma}
               onChange={(e) => setFilterTurma(e.target.value)}
@@ -939,7 +1276,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
 
         {filteredStudents.length === 0 ? (
           <div className="py-10 text-center text-sm text-[#475569]">
-            Nenhum estudante cadastrado neste turno.
+            Nenhum estudante encontrado para os filtros atuais.
           </div>
         ) : (
           <div className="mt-4 overflow-x-auto">
@@ -948,7 +1285,9 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                 <tr>
                   <th className="px-3.5 py-2.5 font-semibold">Estudante</th>
                   <th className="px-3.5 py-2.5 font-semibold">Turma / Série</th>
-                  <th className="px-3.5 py-2.5 font-semibold">Nascimento</th>
+                  {canViewSectors && (
+                    <th className="px-3.5 py-2.5 font-semibold">Acompanhamento</th>
+                  )}
                   <th className="px-3.5 py-2.5 font-semibold">Contatos</th>
                   <th className="px-3.5 py-2.5 font-semibold">Google Doc</th>
                   <th className="px-3.5 py-2.5 font-semibold text-right">Ações</th>
@@ -957,6 +1296,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
               <tbody className="divide-y divide-[#E2E8F0]">
                 {filteredStudents.map((st) => {
                   const safeDoc = sanitizeExternalUrl(st.google_doc_url);
+                  const activeSectors = st.acompanhamentos || [];
                   return (
                     <tr key={st.student_id} className="hover:bg-slate-50/70">
                       <td className="px-3.5 py-3">
@@ -975,8 +1315,10 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                             </p>
                             <p className="font-mono text-[10px] text-[#475569]">
                               {st.id_seges
-                                ? `SEGES: ${st.id_seges} · UUID: ${st.student_id.slice(0, 6)}`
-                                : `UUID: ${st.student_id.slice(0, 8)}`}
+                                ? `SEGES: ${st.id_seges} · Nasc.: ${formatDateBr(
+                                    st.data_nascimento
+                                  )}`
+                                : `Nasc.: ${formatDateBr(st.data_nascimento)}`}
                             </p>
                           </div>
                         </div>
@@ -989,9 +1331,57 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="px-3.5 py-3 font-mono tabular-nums text-[#475569]">
-                        {formatDateBr(st.data_nascimento)}
-                      </td>
+                      {canViewSectors && (
+                        <td className="px-3.5 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {activeSectors.map((sec) => (
+                              <span
+                                key={sec}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold ${SETOR_TAG_STYLES[sec]}`}
+                              >
+                                <span>{sec}</span>
+                                {canManageSectors && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void onUpdateAcompanhamentos(
+                                        st,
+                                        activeSectors.filter((s) => s !== sec)
+                                      )
+                                    }
+                                    title={`Remover ${sec}`}
+                                    className="rounded hover:bg-black/10"
+                                  >
+                                    <X className="h-2.5 w-2.5" />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                            {canManageSectors &&
+                              ALL_SETORES.filter((s) => !activeSectors.includes(s)).map(
+                                (sec) => (
+                                  <button
+                                    key={sec}
+                                    type="button"
+                                    onClick={() =>
+                                      void onUpdateAcompanhamentos(st, [
+                                        ...activeSectors,
+                                        sec,
+                                      ])
+                                    }
+                                    title={`Adicionar acompanhamento ${sec}`}
+                                    className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 text-[10px] font-medium text-[#475569] hover:border-[#1C2F57] hover:text-[#1C2F57]"
+                                  >
+                                    +{sec}
+                                  </button>
+                                )
+                              )}
+                            {!canManageSectors && activeSectors.length === 0 && (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </div>
+                        </td>
+                      )}
                       <td className="px-3.5 py-3 text-[#475569]">
                         {st.contatos[0]
                           ? `${st.contatos[0].telefone} (${st.contatos[0].parentesco})`
@@ -1022,22 +1412,26 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                           >
                             <FileText className="h-3.5 w-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(st)}
-                            title="Editar / Transferir"
-                            className="rounded-md border border-[#E2E8F0] p-1.5 text-[#475569] hover:bg-slate-100"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPendingDelete(st)}
-                            title="Remover estudante"
-                            className="rounded-md border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleStartEdit(st)}
+                                title="Editar / Transferir"
+                                className="rounded-md border border-[#E2E8F0] p-1.5 text-[#475569] hover:bg-slate-100"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingDelete(st)}
+                                title="Remover estudante"
+                                className="rounded-md border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>

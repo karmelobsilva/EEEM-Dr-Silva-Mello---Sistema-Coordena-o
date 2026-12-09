@@ -1,6 +1,9 @@
 import {
   AlertResetLog,
+  AtrasoRecord,
   CalendarEvent,
+  ConvocacaoRecord,
+  DEFAULT_USER_PERMISSIONS,
   DriveShiftIds,
   DriveWorkspaceContext,
   Occurrence,
@@ -20,7 +23,9 @@ export const CONFIG_FILE_NAME = 'config_sistema.json';
 export const STUDENTS_FILE_NAME = 'base_estudantes.json';
 export const OCCURRENCES_FILE_NAME = 'base_ocorrencias.json';
 export const AUDIT_LOG_FILE_NAME = 'log_auditoria_alertas.json';
+export const ATRASOS_FILE_NAME = 'base_atrasos.json';
 export const RESERVATIONS_FILE_NAME = 'reservas_espacos.json';
+export const CONVOCACOES_FILE_NAME = 'convocacoes_agenda.json';
 export const CAROMETRO_FOLDER_NAME = 'Carometro_Fotos';
 
 export const DRIVE_ROOT_ACCESS_DENIED_MESSAGE =
@@ -601,8 +606,23 @@ export async function bootstrapDriveWorkspace(
         ...u,
         nome_exibicao: u.nome_exibicao || u.name || u.email.split('@')[0],
         permissions: {
+          ...DEFAULT_USER_PERMISSIONS,
           ...u.permissions,
           pode_reservar_espacos: Boolean(u.permissions?.pode_reservar_espacos),
+          visualizarAcompanhamentoSetorial: Boolean(
+            u.permissions?.visualizarAcompanhamentoSetorial
+          ),
+          gerenciarAcompanhamentoSetorial: Boolean(
+            u.permissions?.gerenciarAcompanhamentoSetorial
+          ),
+          gerenciarConvocacoes:
+            u.permissions?.gerenciarConvocacoes !== undefined
+              ? Boolean(u.permissions.gerenciarConvocacoes)
+              : DEFAULT_USER_PERMISSIONS.gerenciarConvocacoes,
+          registrarAtrasos:
+            u.permissions?.registrarAtrasos !== undefined
+              ? Boolean(u.permissions.registrarAtrasos)
+              : DEFAULT_USER_PERMISSIONS.registrarAtrasos,
         },
       }))
     : [];
@@ -683,6 +703,45 @@ export async function saveSpaceReservations(
   await writeJsonFile(accessToken, ctx.reservationsFileId, reservations);
 }
 
+export async function loadConvocacoes(
+  accessToken: string,
+  ctx: DriveWorkspaceContext
+): Promise<ConvocacaoRecord[]> {
+  if (ctx.convocacoesFileId) {
+    const data = await readJsonFile<ConvocacaoRecord[]>(
+      accessToken,
+      ctx.convocacoesFileId
+    );
+    return Array.isArray(data) ? data : [];
+  }
+  const res = await ensureJsonFile<ConvocacaoRecord[]>(
+    accessToken,
+    CONVOCACOES_FILE_NAME,
+    ctx.rootFolderId,
+    []
+  );
+  ctx.convocacoesFileId = res.fileId;
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+export async function saveConvocacoes(
+  accessToken: string,
+  ctx: DriveWorkspaceContext,
+  convocacoes: ConvocacaoRecord[]
+): Promise<void> {
+  if (!ctx.convocacoesFileId) {
+    const fileId = await createJsonFile(
+      accessToken,
+      CONVOCACOES_FILE_NAME,
+      ctx.rootFolderId,
+      convocacoes
+    );
+    ctx.convocacoesFileId = fileId;
+    return;
+  }
+  await writeJsonFile(accessToken, ctx.convocacoesFileId, convocacoes);
+}
+
 export async function loadYearShiftData(
   accessToken: string,
   ctx: DriveWorkspaceContext,
@@ -693,6 +752,7 @@ export async function loadYearShiftData(
   students: Student[];
   occurrences: Occurrence[];
   auditLogs: AlertResetLog[];
+  atrasos: AtrasoRecord[];
 }> {
   let yearFolderId = ctx.yearFolderIds[anoLetivo];
   if (!yearFolderId) {
@@ -705,12 +765,14 @@ export async function loadYearShiftData(
 
   if (!shiftIds) {
     const turnoFolderId = await ensureFolder(accessToken, turno, yearFolderId);
-    const [studentsRes, occurrencesRes, auditRes, turmaFolders] = await Promise.all([
-      ensureJsonFile<Student[]>(accessToken, STUDENTS_FILE_NAME, turnoFolderId, []),
-      ensureJsonFile<Occurrence[]>(accessToken, OCCURRENCES_FILE_NAME, turnoFolderId, []),
-      ensureJsonFile<AlertResetLog[]>(accessToken, AUDIT_LOG_FILE_NAME, turnoFolderId, []),
-      listSubfolders(accessToken, turnoFolderId),
-    ]);
+    const [studentsRes, occurrencesRes, auditRes, atrasosRes, turmaFolders] =
+      await Promise.all([
+        ensureJsonFile<Student[]>(accessToken, STUDENTS_FILE_NAME, turnoFolderId, []),
+        ensureJsonFile<Occurrence[]>(accessToken, OCCURRENCES_FILE_NAME, turnoFolderId, []),
+        ensureJsonFile<AlertResetLog[]>(accessToken, AUDIT_LOG_FILE_NAME, turnoFolderId, []),
+        ensureJsonFile<AtrasoRecord[]>(accessToken, ATRASOS_FILE_NAME, turnoFolderId, []),
+        listSubfolders(accessToken, turnoFolderId),
+      ]);
 
     const turmaFolderIds: Record<string, string> = {};
     for (const folder of turmaFolders) {
@@ -722,6 +784,7 @@ export async function loadYearShiftData(
       studentsFileId: studentsRes.fileId,
       occurrencesFileId: occurrencesRes.fileId,
       auditLogFileId: auditRes.fileId,
+      atrasosFileId: atrasosRes.fileId,
       turmaFolderIds,
     };
     ctx.shiftIds[key] = shiftIds;
@@ -731,13 +794,15 @@ export async function loadYearShiftData(
       students: Array.isArray(studentsRes.data) ? studentsRes.data : [],
       occurrences: Array.isArray(occurrencesRes.data) ? occurrencesRes.data : [],
       auditLogs: Array.isArray(auditRes.data) ? auditRes.data : [],
+      atrasos: Array.isArray(atrasosRes.data) ? atrasosRes.data : [],
     };
   }
 
-  const [students, occurrences, auditLogs] = await Promise.all([
+  const [students, occurrences, auditLogs, atrasos] = await Promise.all([
     readJsonFile<Student[]>(accessToken, shiftIds.studentsFileId),
     readJsonFile<Occurrence[]>(accessToken, shiftIds.occurrencesFileId),
     readJsonFile<AlertResetLog[]>(accessToken, shiftIds.auditLogFileId),
+    readJsonFile<AtrasoRecord[]>(accessToken, shiftIds.atrasosFileId),
   ]);
 
   return {
@@ -745,6 +810,7 @@ export async function loadYearShiftData(
     students: Array.isArray(students) ? students : [],
     occurrences: Array.isArray(occurrences) ? occurrences : [],
     auditLogs: Array.isArray(auditLogs) ? auditLogs : [],
+    atrasos: Array.isArray(atrasos) ? atrasos : [],
   };
 }
 
@@ -784,6 +850,14 @@ export async function saveAuditLogsJson(
   logs: AlertResetLog[]
 ): Promise<void> {
   await writeJsonFile(accessToken, shiftIds.auditLogFileId, logs);
+}
+
+export async function saveAtrasosJson(
+  accessToken: string,
+  shiftIds: DriveShiftIds,
+  atrasos: AtrasoRecord[]
+): Promise<void> {
+  await writeJsonFile(accessToken, shiftIds.atrasosFileId, atrasos);
 }
 
 export async function saveSystemConfig(

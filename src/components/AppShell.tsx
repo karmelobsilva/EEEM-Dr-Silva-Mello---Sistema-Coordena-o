@@ -4,9 +4,11 @@ import {
   BarChart3,
   BookOpen,
   Building2,
+  CalendarClock,
   CalendarDays,
   Camera,
   ClipboardList,
+  Clock,
   LayoutGrid,
   LogOut,
   Menu,
@@ -32,6 +34,7 @@ interface AppShellProps {
   turno: Turno;
   onChangeTurno: (turno: Turno) => void;
   alertCount: number;
+  overdueConvocacoesCount: number;
   userEmail: string;
   userName: string;
   userRole: UserRole;
@@ -45,6 +48,8 @@ interface AppShellProps {
 const MODULE_LABELS: Record<ActiveModule, string> = {
   hub: 'Hub Institucional',
   ocorrencias: 'Ocorrências Disciplinares',
+  convocacoes: 'Convocações e Agenda',
+  atrasos: 'Registro Rápido de Atrasos',
   alertas: 'Central de Alertas Disciplinares',
   estatisticas: 'Painel Estatístico',
   carometro: 'Carômetro dos Estudantes',
@@ -52,7 +57,7 @@ const MODULE_LABELS: Record<ActiveModule, string> = {
   calendario: 'Calendário Escolar',
   espacos: 'Reserva de Espaços Alternativos',
   armarios: 'Gestão de Armários (Fase 2)',
-  estudantes: 'Estudantes & Importação',
+  estudantes: 'Estudantes',
   admin: 'Administração & Acessos',
 };
 
@@ -65,6 +70,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   turno,
   onChangeTurno,
   alertCount,
+  overdueConvocacoesCount,
   userEmail,
   userName,
   userRole,
@@ -94,6 +100,19 @@ export const AppShell: React.FC<AppShellProps> = ({
         permissions.registrarOcorrencias,
     },
     {
+      id: 'convocacoes',
+      label: 'Convocações',
+      icon: CalendarClock,
+      visible: true,
+      badge: overdueConvocacoesCount,
+    },
+    {
+      id: 'atrasos',
+      label: 'Atrasos',
+      icon: Clock,
+      visible: true,
+    },
+    {
       id: 'alertas',
       label: 'Central de Alertas',
       icon: ShieldAlert,
@@ -121,9 +140,12 @@ export const AppShell: React.FC<AppShellProps> = ({
     { id: 'armarios', label: 'Armários (Fase 2)', icon: Archive, visible: true },
     {
       id: 'estudantes',
-      label: 'Estudantes & Planilha',
+      label: 'Estudantes',
       icon: Users,
-      visible: userRole === 'ADMIN',
+      visible:
+        userRole === 'ADMIN' ||
+        permissions.visualizarAcompanhamentoSetorial ||
+        permissions.gerenciarAcompanhamentoSetorial,
     },
     {
       id: 'admin',

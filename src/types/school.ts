@@ -4,6 +4,14 @@ export type ClassificacaoOcorrencia = 'LEVE' | 'GRAVE' | 'INFRACIONAL' | 'RELATO
 
 export type UserRole = 'ADMIN' | 'USER';
 
+export type AcompanhamentoSetorial = 'APOIE' | 'AEE' | 'PEDAGÓGICO';
+
+export type ConvocacaoSetor = 'COORDENAÇÃO' | 'PEDAGÓGICO' | 'APIOE';
+
+export type AgendaTurno = 'Matutino' | 'Vespertino' | 'Noturno';
+
+export type ConvocacaoStatus = 'PENDENTE' | 'AGENDADA' | 'CONCLUIDA' | 'NAO_COMPARECEU';
+
 export interface UserPermissions {
   visualizarOcorrencias: boolean;
   registrarOcorrencias: boolean;
@@ -12,6 +20,10 @@ export interface UserPermissions {
   exportarRelatorios: boolean;
   gerenciarCalendario: boolean;
   pode_reservar_espacos: boolean;
+  visualizarAcompanhamentoSetorial: boolean;
+  gerenciarAcompanhamentoSetorial: boolean;
+  gerenciarConvocacoes: boolean;
+  registrarAtrasos: boolean;
 }
 
 export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
@@ -22,6 +34,10 @@ export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
   exportarRelatorios: true,
   gerenciarCalendario: false,
   pode_reservar_espacos: false,
+  visualizarAcompanhamentoSetorial: false,
+  gerenciarAcompanhamentoSetorial: false,
+  gerenciarConvocacoes: true,
+  registrarAtrasos: true,
 };
 
 export const FULL_ADMIN_PERMISSIONS: UserPermissions = {
@@ -32,6 +48,10 @@ export const FULL_ADMIN_PERMISSIONS: UserPermissions = {
   exportarRelatorios: true,
   gerenciarCalendario: true,
   pode_reservar_espacos: true,
+  visualizarAcompanhamentoSetorial: true,
+  gerenciarAcompanhamentoSetorial: true,
+  gerenciarConvocacoes: true,
+  registrarAtrasos: true,
 };
 
 export interface SystemUser {
@@ -119,6 +139,7 @@ export interface Student {
   foto_url: string;
   foto_drive_id?: string;
   historico_2025?: string;
+  acompanhamentos?: AcompanhamentoSetorial[];
   google_doc_id?: string;
   google_doc_url?: string;
   created_at: string;
@@ -160,11 +181,59 @@ export interface AlertResetLog {
   reset_at: string;
 }
 
+export interface ConvocacaoHistoricoTentativa {
+  numero: number;
+  dataConvocacao: string;
+  dataAtendimento?: string;
+  horarioAtendimento?: string;
+  desfecho: 'CONCLUIDA' | 'NAO_COMPARECEU';
+  registradoPor: string;
+  registradoEm: string;
+  observacao?: string;
+}
+
+export interface ConvocacaoRecord {
+  id: string;
+  student_id: string;
+  student_name: string;
+  turma: string;
+  student_turno: Turno;
+  ano_letivo: string;
+  dataConvocacao: string;
+  setor: ConvocacaoSetor;
+  turnoAgenda: AgendaTurno;
+  responsavelConvocado: string;
+  dataAtendimento?: string;
+  horarioAtendimento?: string;
+  numeroConvocacao: number;
+  status: ConvocacaoStatus;
+  observacoes?: string;
+  historicoTentativas: ConvocacaoHistoricoTentativa[];
+  criadoPor: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AtrasoRecord {
+  atraso_id: string;
+  student_id: string;
+  student_name: string;
+  turma: string;
+  turno: Turno;
+  ano_letivo: string;
+  data: string;
+  observacao?: string;
+  registrado_por: string;
+  convertido_em_ocorrencia_id?: string;
+  created_at: string;
+}
+
 export interface DriveShiftIds {
   turnoFolderId: string;
   studentsFileId: string;
   occurrencesFileId: string;
   auditLogFileId: string;
+  atrasosFileId: string;
   turmaFolderIds: Record<string, string>;
 }
 
@@ -172,6 +241,7 @@ export interface DriveWorkspaceContext {
   rootFolderId: string;
   configFileId: string;
   reservationsFileId?: string;
+  convocacoesFileId?: string;
   carometroFolderId?: string;
   yearFolderIds: Record<string, string>;
   shiftIds: Record<string, DriveShiftIds>; // key: `${ano}_${turno}`
@@ -180,6 +250,8 @@ export interface DriveWorkspaceContext {
 export type ActiveModule =
   | 'hub'
   | 'ocorrencias'
+  | 'convocacoes'
+  | 'atrasos'
   | 'alertas'
   | 'estatisticas'
   | 'carometro'

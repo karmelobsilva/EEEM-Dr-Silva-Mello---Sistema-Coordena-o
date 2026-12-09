@@ -35,9 +35,9 @@ export const RegimentoModule: React.FC = () => {
                 Regimento Escolar — EEEM Dr. Silva Mello (Versão Oficial 2026)
               </h1>
               <p className="text-xs text-[#475569]">
-                Transcrição literal e integral dos Artigos 214 (Deveres I–XXXIII), 219
-                (Leves I–XVII), 226 (Graves I–XI), 231 (Infracionais I–XXIII) e Medidas
-                Educativas Disciplinares (Arts. 220–221, 227 e 232).
+                Transcrição literal e integral dos Artigos 219 (Leves I–XVII), 226
+                (Graves I–XI), 231 (Infracionais I–XXIII) e Medidas Educativas
+                Disciplinares (Arts. 220–221, 227 e 232).
               </p>
             </div>
           </div>
@@ -56,9 +56,7 @@ export const RegimentoModule: React.FC = () => {
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] pt-4">
           <div className="flex flex-wrap items-center gap-2">
-            {(
-              ['TODOS', 'Art. 214', 'Art. 219', 'Art. 226', 'Art. 231'] as const
-            ).map((tab) => (
+            {(['TODOS', 'Art. 219', 'Art. 226', 'Art. 231'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
