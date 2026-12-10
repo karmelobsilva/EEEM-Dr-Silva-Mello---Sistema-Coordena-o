@@ -130,9 +130,16 @@ export function getAlertPriorityInfo(
 }
 
 /**
- * Identifica suspensões de 2 dias ou 5 dias na medida aplicada (ou relato).
+ * Identifica suspensões de 2 dias ou 5 dias usando o campo estruturado `suspensao_dias`
+ * com fallback textual na medida aplicada ou relato para registros legados.
  */
 export function classifySuspensionDays(occ: Occurrence): 2 | 5 | null {
+  if (typeof occ.suspensao_dias === 'number') {
+    if (occ.suspensao_dias === 2) return 2;
+    if (occ.suspensao_dias === 5) return 5;
+    if (occ.suspensao_dias >= 0) return null;
+  }
+
   const measure = stripAccentsLower(occ.medida_aplicada || '');
   const relato = stripAccentsLower(occ.relato || '');
 

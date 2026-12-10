@@ -1,9 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar as CalendarIcon,
   Check,
+  CheckCircle2,
+  Edit3,
   ExternalLink,
+  FilePlus2,
   FileText,
+  Lock,
   MapPin,
   Phone,
   RefreshCw,
@@ -15,10 +20,18 @@ import {
 import {
   AcompanhamentoSetorial,
   AlertResetLog,
+  ClassificacaoOcorrencia,
+  ConvocacaoRecord,
+  ConvocacaoSetor,
   HistoricoAnoAnterior,
   Occurrence,
   Student,
 } from '../types/school';
+import {
+  filterRegimentoByClassificacao,
+  REGIMENTO_SEDU_ES,
+} from '../data/regimento-sedu';
+import { classifySuspensionDays } from '../lib/alerts';
 import {
   formatDateBr,
   formatDateTimeBr,
@@ -33,6 +46,12 @@ const SETOR_TAG_STYLES: Record<AcompanhamentoSetorial, string> = {
   PEDAGÓGICO: 'border-amber-200 bg-amber-100 text-amber-900',
 };
 
+const CONVOCACAO_SETOR_BADGE_STYLES: Record<ConvocacaoSetor, string> = {
+  COORDENAÇÃO: 'border-blue-300 bg-blue-100 text-blue-900',
+  PEDAGÓGICO: 'border-emerald-300 bg-emerald-100 text-emerald-900',
+  APIOE: 'border-purple-300 bg-purple-100 text-purple-900',
+};
+
 function buildInitialHistorico(student: Student): HistoricoAnoAnterior {
   const h = student.historico_ano_anterior;
   return {
@@ -45,20 +64,35 @@ function buildInitialHistorico(student: Student): HistoricoAnoAnterior {
   };
 }
 
+function stripAutoSuspensionSuffix(text: string): string {
+  return text
+    .replace(/\s*·?\s*Suspensão disciplinar de \d+ dia\(s\)\.?/gi, '')
+    .trim();
+}
+
 interface StudentDossierModalProps {
   student: Student | null;
   accessToken: string | null;
   occurrences: Occurrence[];
   auditLogs: AlertResetLog[];
+  convocacoes?: ConvocacaoRecord[];
   anoLetivo: string;
   alertThreshold: number;
   effectiveCount: number;
   isSyncingDoc: boolean;
   canViewAcompanhamentos?: boolean;
+  canEditOccurrences?: boolean;
+  canManageConvocacoes?: boolean;
   onSyncDoc: (student: Student) => Promise<void>;
   onSaveHistoryAnoAnterior: (
     student: Student,
     historico: HistoricoAnoAnterior
+  ) => Promise<void>;
+  onUpdateOccurrence?: (occ: Occurrence) => Promise<void>;
+  onConcludeConvocacao?: (record: ConvocacaoRecord) => Promise<void>;
+  onAddTermoCienciaDoc?: (
+    record: ConvocacaoRecord,
+    student: Student
   ) => Promise<void>;
   onOpenResetAlert?: (student: Student) => void;
   onClose: () => void;
@@ -69,13 +103,19 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   accessToken,
   occurrences,
   auditLogs,
+  convocacoes = [],
   anoLetivo,
   alertThreshold,
   effectiveCount,
   isSyncingDoc,
   canViewAcompanhamentos = false,
+  canEditOccurrences = false,
+  canManageConvocacoes = false,
   onSyncDoc,
   onSaveHistoryAnoAnterior,
+  onUpdateOccurrence,
+  onConcludeConvocacao,
+  onAddTermoCienciaDoc,
   onOpenResetAlert,
   onClose,
 }) => {
@@ -93,9 +133,33 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   const lastSavedKeyRef = useRef<string>('');
   const studentIdRef = useRef<string>('');
 
+  // Estados de edição de ocorrência na Ficha Individual
+  const [editingOcc, setEditingOcc] = useState<Occurrence | null>(null);
+  const [editData, setEditData] = useState('');
+  const [editClassificacao, setEditClassificacao] =
+    useState<ClassificacaoOcorrencia>('LEVE');
+  const [editRegId, setEditRegId] = useState('');
+  const [editRelato, setEditRelato] = useState('');
+  const [editMedida, setEditMedida] = useState('');
+  const [editSuspensaoOption, setEditSuspensaoOption] = useState<
+    'NENHUMA' | '2' | '5' | 'OUTRA'
+  >('NENHUMA');
+  const [editSuspensaoDiasCustom, setEditSuspensaoDiasCustom] = useState('1');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingOcc, setIsSavingOcc] = useState(false);
+
+  // Estados de Conclusão de Atendimento & Termo de Ciência no Google Docs
+  const [concludingConvId, setConcludingConvId] = useState<string | null>(null);
+  const [insertingTermoConvId, setInsertingTermoConvId] = useState<string | null>(
+    null
+  );
+  const [attendanceError, setAttendanceError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!student) {
       studentIdRef.current = '';
+      setEditingOcc(null);
+      setAttendanceError(null);
       return;
     }
     if (studentIdRef.current !== student.student_id) {
@@ -105,10 +169,13 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
       lastSavedKeyRef.current = JSON.stringify(initial);
       setSaveState('idle');
       setSaveErrorMsg('');
+      setEditingOcc(null);
+      setEditError(null);
+      setAttendanceError(null);
     }
   }, [student]);
 
-  // Auto-save com debounce de 1,5s após alteração dos campos
+  // Auto-save com debounce de 1,5s após alteração dos campos do ano anterior
   useEffect(() => {
     if (!student) return;
     const draftKey = JSON.stringify(historyDraft);
@@ -133,6 +200,17 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
     return () => clearTimeout(timer);
   }, [historyDraft, student, onSaveHistoryAnoAnterior]);
 
+  const editRegimentoOptions = useMemo(() => {
+    const filtered = filterRegimentoByClassificacao(editClassificacao);
+    return filtered.length > 0 ? filtered : REGIMENTO_SEDU_ES;
+  }, [editClassificacao]);
+
+  const selectedEditRegItem = useMemo(
+    () =>
+      REGIMENTO_SEDU_ES.find((r) => r.id === editRegId) || editRegimentoOptions[0],
+    [editRegId, editRegimentoOptions]
+  );
+
   if (!student) return null;
 
   const handleManualSaveHistory = async () => {
@@ -151,6 +229,129 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
     }
   };
 
+  const handleStartEditOccurrence = (occ: Occurrence) => {
+    setEditingOcc(occ);
+    setEditData(occ.data);
+    setEditClassificacao(occ.classificacao);
+    const matchedReg = REGIMENTO_SEDU_ES.find(
+      (r) => r.artigo === occ.artigo && r.inciso === occ.inciso
+    );
+    setEditRegId(matchedReg?.id || '');
+    setEditRelato(occ.relato);
+    setEditMedida(occ.medida_aplicada || '');
+    const dias =
+      typeof occ.suspensao_dias === 'number'
+        ? occ.suspensao_dias
+        : classifySuspensionDays(occ) ?? 0;
+    if (dias === 2) {
+      setEditSuspensaoOption('2');
+      setEditSuspensaoDiasCustom('2');
+    } else if (dias === 5) {
+      setEditSuspensaoOption('5');
+      setEditSuspensaoDiasCustom('5');
+    } else if (dias > 0) {
+      setEditSuspensaoOption('OUTRA');
+      setEditSuspensaoDiasCustom(String(dias));
+    } else {
+      setEditSuspensaoOption('NENHUMA');
+      setEditSuspensaoDiasCustom('1');
+    }
+    setEditError(null);
+  };
+
+  const handleSubmitEditOccurrence = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOcc || !onUpdateOccurrence) return;
+    setEditError(null);
+
+    if (!editRelato.trim()) {
+      setEditError('Informe o relato da ocorrência.');
+      return;
+    }
+
+    let resolvedSuspensaoDias = 0;
+    if (editSuspensaoOption === '2') {
+      resolvedSuspensaoDias = 2;
+    } else if (editSuspensaoOption === '5') {
+      resolvedSuspensaoDias = 5;
+    } else if (editSuspensaoOption === 'OUTRA') {
+      const parsed = parseInt(editSuspensaoDiasCustom, 10);
+      if (Number.isNaN(parsed) || parsed < 1) {
+        setEditError('Informe uma quantidade válida de dias de suspensão (mínimo 1).');
+        return;
+      }
+      resolvedSuspensaoDias = parsed;
+    }
+
+    const baseMedida =
+      stripAutoSuspensionSuffix(editMedida) ||
+      selectedEditRegItem?.medidaSugerida ||
+      '';
+    let finalMedida = baseMedida;
+    if (resolvedSuspensaoDias > 0 && !finalMedida.toLowerCase().includes('suspens')) {
+      finalMedida = finalMedida
+        ? `${finalMedida} · Suspensão disciplinar de ${resolvedSuspensaoDias} dia(s).`
+        : `Suspensão disciplinar de ${resolvedSuspensaoDias} dia(s).`;
+    }
+
+    const updatedOcc: Occurrence = {
+      ...editingOcc,
+      data: editData || editingOcc.data,
+      classificacao: editClassificacao,
+      artigo: selectedEditRegItem?.artigo || editingOcc.artigo,
+      inciso: selectedEditRegItem?.inciso || editingOcc.inciso,
+      texto_regimento: selectedEditRegItem?.texto || editingOcc.texto_regimento,
+      relato: editRelato.trim(),
+      medida_aplicada: finalMedida,
+      suspensao_dias: resolvedSuspensaoDias,
+      updated_at: new Date().toISOString(),
+    };
+
+    setIsSavingOcc(true);
+    try {
+      await onUpdateOccurrence(updatedOcc);
+      setEditingOcc(null);
+    } catch (err) {
+      setEditError(
+        err instanceof Error ? err.message : 'Não foi possível salvar a edição.'
+      );
+    } finally {
+      setIsSavingOcc(false);
+    }
+  };
+
+  const handleConcludeClick = async (record: ConvocacaoRecord) => {
+    if (!onConcludeConvocacao) return;
+    setAttendanceError(null);
+    setConcludingConvId(record.id);
+    try {
+      await onConcludeConvocacao(record);
+    } catch (err) {
+      setAttendanceError(
+        err instanceof Error ? err.message : 'Erro ao concluir atendimento.'
+      );
+    } finally {
+      setConcludingConvId(null);
+    }
+  };
+
+  const handleInsertTermoClick = async (record: ConvocacaoRecord) => {
+    if (!onAddTermoCienciaDoc || record.status !== 'CONCLUIDA') return;
+    setAttendanceError(null);
+    setInsertingTermoConvId(record.id);
+    try {
+      await onAddTermoCienciaDoc(record, student);
+    } catch (err) {
+      setAttendanceError(
+        err instanceof Error
+          ? err.message
+          : 'Falha ao inserir Termo de Ciência no Google Docs.'
+      );
+    } finally {
+      setInsertingTermoConvId(null);
+    }
+  };
+
   const studentOccurrences = occurrences
     .filter((o) => o.student_id === student.student_id)
     .sort((a, b) => b.data.localeCompare(a.data));
@@ -158,6 +359,20 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   const studentResets = auditLogs
     .filter((l) => l.student_id === student.student_id)
     .sort((a, b) => b.reset_at.localeCompare(a.reset_at));
+
+  const studentConvocacoes = convocacoes
+    .filter(
+      (c) =>
+        c.student_id === student.student_id &&
+        (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+        c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+    )
+    .slice()
+    .sort(
+      (a, b) =>
+        b.updated_at.localeCompare(a.updated_at) ||
+        b.dataConvocacao.localeCompare(a.dataConvocacao)
+    );
 
   const safeDocUrl = sanitizeExternalUrl(student.google_doc_url);
   const isAlert = effectiveCount >= alertThreshold;
@@ -346,6 +561,186 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
             </div>
           </div>
 
+          {/* Bloco de Atendimento aos Responsáveis & Termo de Ciência no Google Docs */}
+          {studentConvocacoes.length > 0 && (
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-[#1C2F57]">
+                  <UserCheck className="h-4 w-4 text-[#F08A1D]" />
+                  <span>
+                    Atendimento Presencial & Termo de Ciência ({studentConvocacoes.length})
+                  </span>
+                </div>
+                <span className="text-[11px] font-medium text-[#475569]">
+                  1º Conclua o atendimento · 2º Insira o Termo de Ciência no Google Docs
+                </span>
+              </div>
+
+              {attendanceError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
+                  {attendanceError}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                {studentConvocacoes.map((conv) => {
+                  const isConcluded = conv.status === 'CONCLUIDA';
+                  const isConcluding = concludingConvId === conv.id;
+                  const isInsertingTermo = insertingTermoConvId === conv.id;
+
+                  return (
+                    <div
+                      key={conv.id}
+                      className={`rounded-xl border p-4 space-y-3 bg-white ${
+                        isConcluded ? 'border-emerald-200' : 'border-[#E2E8F0]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-[#1C2F57]">
+                              {conv.numeroConvocacao}ª Convocação
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-bold ${
+                                CONVOCACAO_SETOR_BADGE_STYLES[conv.setor]
+                              }`}
+                            >
+                              {conv.setor}
+                            </span>
+                            {isConcluded ? (
+                              <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Atendimento Concluído
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                <CalendarIcon className="h-3 w-3" />
+                                {conv.status === 'AGENDADA'
+                                  ? 'Atendimento Agendado'
+                                  : conv.status === 'NAO_COMPARECEU'
+                                  ? 'Não Compareceu'
+                                  : 'Aguardando Atendimento'}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs text-[#475569]">
+                            Responsável convocado:{' '}
+                            <strong className="text-[#0F172A]">
+                              {conv.responsavelConvocado}
+                            </strong>{' '}
+                            · Convocação em{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatDateBr(conv.dataConvocacao)}
+                            </span>
+                            {conv.dataAtendimento && (
+                              <>
+                                {' '}
+                                · Atendimento:{' '}
+                                <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
+                                  {formatDateBr(conv.dataAtendimento)}
+                                  {conv.horarioAtendimento
+                                    ? ` às ${conv.horarioAtendimento}`
+                                    : ''}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-[#E2E8F0]">
+                        {!isConcluded ? (
+                          <button
+                            type="button"
+                            disabled={!canManageConvocacoes || !onConcludeConvocacao || isConcluding}
+                            onClick={() => handleConcludeClick(conv)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#142240] disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>
+                              {isConcluding
+                                ? 'Concluindo atendimento...'
+                                : 'Concluir Atendimento'}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                            <Check className="h-3.5 w-3.5" />
+                            <span>
+                              Atendimento concluído
+                              {conv.concluidoAt
+                                ? ` em ${formatDateTimeBr(conv.concluidoAt)}`
+                                : ''}
+                            </span>
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={
+                            !isConcluded ||
+                            !canManageConvocacoes ||
+                            !onAddTermoCienciaDoc ||
+                            isInsertingTermo
+                          }
+                          onClick={() => handleInsertTermoClick(conv)}
+                          title={
+                            !isConcluded
+                              ? 'Conclua o atendimento primeiro para liberar o Termo de Ciência'
+                              : 'Inserir Termo de Ciência formal ao final do Google Doc'
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                            isConcluded
+                              ? 'bg-[#F08A1D] text-white hover:bg-[#D97706] disabled:opacity-50'
+                              : 'border border-[#E2E8F0] bg-slate-100 text-slate-400 cursor-not-allowed'
+                          }`}
+                        >
+                          {isConcluded ? (
+                            <FilePlus2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <Lock className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {isInsertingTermo
+                              ? 'Inserindo no Google Docs...'
+                              : conv.termoCienciaAdicionadoAt
+                              ? 'Adicionar Novo Termo de Ciência no Google Docs'
+                              : 'Adicionar Termo de Ciência no Google Docs'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {!isConcluded && (
+                        <p className="flex items-center gap-1.5 text-[11px] text-[#475569]">
+                          <Lock className="h-3 w-3 text-slate-400 shrink-0" />
+                          <span>
+                            Bloqueado até que o botão{' '}
+                            <strong className="text-[#1C2F57]">
+                              Concluir Atendimento
+                            </strong>{' '}
+                            seja acionado.
+                          </span>
+                        </p>
+                      )}
+
+                      {conv.termoCienciaAdicionadoAt && (
+                        <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Termo de Ciência inserido ao final do Google Doc em{' '}
+                            {formatDateTimeBr(conv.termoCienciaAdicionadoAt)}.
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Bloco 2: Histórico Disciplinar do Ano Anterior (Manual + Tabela Google Docs) */}
           <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -514,44 +909,73 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {studentOccurrences.map((occ) => (
-                  <div
-                    key={occ.occurrence_id}
-                    className="rounded-xl border border-[#E2E8F0] bg-white p-4 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-bold tabular-nums text-[#0F172A]">
-                          {formatDateBr(occ.data)}
-                        </span>
-                        <SeverityTag classificacao={occ.classificacao} />
-                        <span className="text-xs font-semibold text-[#1C2F57]">
-                          {occ.artigo} · Inciso {occ.inciso}
-                        </span>
+                {studentOccurrences.map((occ) => {
+                  const suspDays =
+                    typeof occ.suspensao_dias === 'number'
+                      ? occ.suspensao_dias > 0
+                        ? occ.suspensao_dias
+                        : null
+                      : classifySuspensionDays(occ);
+
+                  return (
+                    <div
+                      key={occ.occurrence_id}
+                      className="rounded-xl border border-[#E2E8F0] bg-white p-4 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold tabular-nums text-[#0F172A]">
+                            {formatDateBr(occ.data)}
+                          </span>
+                          <SeverityTag classificacao={occ.classificacao} />
+                          <span className="text-xs font-semibold text-[#1C2F57]">
+                            {occ.artigo} · Inciso {occ.inciso}
+                          </span>
+                          {suspDays && suspDays > 0 && (
+                            <span className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-bold text-[#DC2626]">
+                              Suspensão: {suspDays} dia(s)
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <span className="text-[11px] text-[#475569]">
+                            Responsável:{' '}
+                            <strong className="text-[#0F172A]">
+                              {occ.responsavel_registro
+                                .replace(/\s*\([^)]*@[^)]*\)\s*/g, '')
+                                .trim()}
+                            </strong>
+                          </span>
+
+                          {canEditOccurrences && onUpdateOccurrence && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditOccurrence(occ)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#1C2F57] hover:bg-slate-100"
+                            >
+                              <Edit3 className="h-3 w-3 text-[#F08A1D]" />
+                              <span>Editar Ocorrência</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <span className="text-[11px] text-[#475569]">
-                        Responsável:{' '}
-                        <strong className="text-[#0F172A]">
-                          {occ.responsavel_registro
-                            .replace(/\s*\([^)]*@[^)]*\)\s*/g, '')
-                            .trim()}
-                        </strong>
-                      </span>
-                    </div>
-                    <p className="text-xs italic text-[#475569]">
-                      “{occ.texto_regimento}”
-                    </p>
-                    <p className="text-xs text-[#0F172A]">{occ.relato}</p>
-                    {occ.medida_aplicada && (
-                      <p className="text-xs text-[#475569]">
-                        <strong className="text-[#1C2F57]">
-                          Medida / Encaminhamento:
-                        </strong>{' '}
-                        {occ.medida_aplicada}
+
+                      <p className="text-xs italic text-[#475569]">
+                        “{occ.texto_regimento}”
                       </p>
-                    )}
-                  </div>
-                ))}
+                      <p className="text-xs text-[#0F172A]">{occ.relato}</p>
+                      {occ.medida_aplicada && (
+                        <p className="text-xs text-[#475569]">
+                          <strong className="text-[#1C2F57]">
+                            Medida / Encaminhamento:
+                          </strong>{' '}
+                          {occ.medida_aplicada}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -593,6 +1017,182 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Submodal de Edição de Ocorrência (inclusive adição/alteração de suspensão) */}
+      {editingOcc && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-occ-title"
+        >
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#1C2F57] px-5 py-3.5 text-white">
+              <div>
+                <h3 id="edit-occ-title" className="font-display text-sm font-bold">
+                  Editar Ocorrência — {student.nome_completo}
+                </h3>
+                <p className="text-[11px] text-slate-200">
+                  Alterações atualizam base_ocorrencias.json e o Google Doc do estudante
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingOcc(null)}
+                className="rounded-lg p-1 text-slate-200 hover:bg-white/15 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSubmitEditOccurrence}
+              className="flex-1 overflow-y-auto p-5 space-y-4"
+            >
+              {editError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#DC2626]">
+                  {editError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    Data da Ocorrência
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editData}
+                    onChange={(e) => setEditData(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    Classificação
+                  </label>
+                  <select
+                    value={editClassificacao}
+                    onChange={(e) => {
+                      const next = e.target.value as ClassificacaoOcorrencia;
+                      setEditClassificacao(next);
+                      const list = filterRegimentoByClassificacao(next);
+                      if (list[0]) setEditRegId(list[0].id);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                  >
+                    <option value="LEVE">Leve (Art. 219)</option>
+                    <option value="GRAVE">Grave (Art. 226)</option>
+                    <option value="INFRACIONAL">Infracional (Art. 231)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Enquadramento Regimental (Artigo e Inciso)
+                </label>
+                <select
+                  value={selectedEditRegItem?.id || ''}
+                  onChange={(e) => setEditRegId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                >
+                  {editRegimentoOptions.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.artigo}, Inciso {item.inciso} — {item.titulo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Relato / Descrição do Fato
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={editRelato}
+                  onChange={(e) => setEditRelato(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+
+              {/* Controle de Suspensão */}
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5">
+                <label className="block text-xs font-semibold text-[#1C2F57]">
+                  Aplicação de Suspensão (alimenta Painel de Estatísticas)
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value={editSuspensaoOption}
+                    onChange={(e) =>
+                      setEditSuspensaoOption(
+                        e.target.value as 'NENHUMA' | '2' | '5' | 'OUTRA'
+                      )
+                    }
+                    className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A]"
+                  >
+                    <option value="NENHUMA">Sem suspensão</option>
+                    <option value="2">Suspensão de 2 dias (Art. 227)</option>
+                    <option value="5">Suspensão de 5 dias (Art. 232)</option>
+                    <option value="OUTRA">Outra quantidade de dias</option>
+                  </select>
+
+                  {editSuspensaoOption === 'OUTRA' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={editSuspensaoDiasCustom}
+                        onChange={(e) => setEditSuspensaoDiasCustom(e.target.value)}
+                        className="w-24 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold tabular-nums text-[#0F172A]"
+                      />
+                      <span className="text-xs text-[#475569]">dia(s) letivo(s)</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Medida Educativa / Encaminhamento
+                </label>
+                <textarea
+                  rows={2}
+                  value={editMedida}
+                  onChange={(e) => setEditMedida(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setEditingOcc(null)}
+                  disabled={isSavingOcc}
+                  className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#475569] hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingOcc}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>
+                    {isSavingOcc ? 'Salvando e sincronizando...' : 'Salvar Alterações'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

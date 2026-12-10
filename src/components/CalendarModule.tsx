@@ -40,6 +40,10 @@ const CATEGORY_LABELS: Record<CalendarEventCategory, string> = {
   LETIVO: 'Data Letiva',
   AVALIACAO: 'Avaliação / Simulado',
   REUNIAO: 'Reunião / Família',
+  FEIRA: 'Feira',
+  MOSTRA: 'Mostra',
+  CULMINANCIA: 'Culminância',
+  OUTROS: 'Outros',
 };
 
 const CATEGORY_COLORS: Record<CalendarEventCategory, string> = {
@@ -48,6 +52,10 @@ const CATEGORY_COLORS: Record<CalendarEventCategory, string> = {
   LETIVO: 'text-[#15803D] bg-emerald-50 border-emerald-200',
   AVALIACAO: 'text-[#C2410C] bg-orange-50 border-orange-200',
   REUNIAO: 'text-[#1D4ED8] bg-blue-50 border-blue-200',
+  FEIRA: 'text-teal-900 bg-teal-50 border-teal-300',
+  MOSTRA: 'text-purple-900 bg-purple-50 border-purple-300',
+  CULMINANCIA: 'text-rose-900 bg-rose-50 border-rose-300',
+  OUTROS: 'text-slate-800 bg-slate-100 border-slate-300',
 };
 
 const OFFICIAL_CATEGORY_LABELS: Record<OfficialCalendarCategory, string> = {

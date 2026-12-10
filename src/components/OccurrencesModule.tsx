@@ -24,6 +24,7 @@ import {
   REGIMENTO_SEDU_ES,
 } from '../data/regimento-sedu';
 import { formatDateBr, generateUuid, sanitizeExternalUrl } from '../lib/normalizers';
+import { classifySuspensionDays } from '../lib/alerts';
 import { SeverityTag } from './ui/SeverityTag';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
@@ -81,6 +82,8 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
   const [selectedRegId, setSelectedRegId] = useState<string>('');
   const [relato, setRelato] = useState<string>('');
   const [medidaAplicada, setMedidaAplicada] = useState<string>('');
+  const [suspensaoOption, setSuspensaoOption] = useState<'NENHUMA' | '2' | '5' | 'OUTRA'>('NENHUMA');
+  const [suspensaoDiasCustom, setSuspensaoDiasCustom] = useState<string>('1');
 
   const [historySearch, setHistorySearch] = useState('');
   const [historyFilterClass, setHistoryFilterClass] = useState<
@@ -198,6 +201,8 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
     setEditingId(null);
     setRelato('');
     setMedidaAplicada('');
+    setSuspensaoOption('NENHUMA');
+    setSuspensaoDiasCustom('1');
     setFormError(null);
   };
 
@@ -213,6 +218,23 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
     if (matchedReg) setSelectedRegId(matchedReg.id);
     setRelato(occ.relato);
     setMedidaAplicada(occ.medida_aplicada);
+    const dias =
+      typeof occ.suspensao_dias === 'number'
+        ? occ.suspensao_dias
+        : classifySuspensionDays(occ) ?? 0;
+    if (dias === 2) {
+      setSuspensaoOption('2');
+      setSuspensaoDiasCustom('2');
+    } else if (dias === 5) {
+      setSuspensaoOption('5');
+      setSuspensaoDiasCustom('5');
+    } else if (dias > 0) {
+      setSuspensaoOption('OUTRA');
+      setSuspensaoDiasCustom(String(dias));
+    } else {
+      setSuspensaoOption('NENHUMA');
+      setSuspensaoDiasCustom('1');
+    }
     setFormError(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -234,6 +256,32 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
       return;
     }
 
+    let resolvedSuspensaoDias: number | undefined = editingId ? 0 : undefined;
+    if (suspensaoOption === '2') {
+      resolvedSuspensaoDias = 2;
+    } else if (suspensaoOption === '5') {
+      resolvedSuspensaoDias = 5;
+    } else if (suspensaoOption === 'OUTRA') {
+      const parsed = parseInt(suspensaoDiasCustom, 10);
+      if (Number.isNaN(parsed) || parsed < 1) {
+        setFormError('Informe uma quantidade válida de dias de suspensão (mínimo 1 dia).');
+        return;
+      }
+      resolvedSuspensaoDias = parsed;
+    }
+
+    const cleanedMedida = medidaAplicada
+      .replace(/\s*·?\s*Suspensão disciplinar de \d+ dia\(s\)\.?/gi, '')
+      .trim();
+    let finalMedida = cleanedMedida || selectedRegItem.medidaSugerida;
+    if (
+      resolvedSuspensaoDias &&
+      resolvedSuspensaoDias > 0 &&
+      !finalMedida.toLowerCase().includes('suspens')
+    ) {
+      finalMedida = `${finalMedida} · Suspensão disciplinar de ${resolvedSuspensaoDias} dia(s).`;
+    }
+
     const now = new Date().toISOString();
     const existing = editingId
       ? occurrences.find((o) => o.occurrence_id === editingId)
@@ -251,7 +299,8 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
       inciso: selectedRegItem.inciso,
       texto_regimento: selectedRegItem.texto,
       relato: relato.trim(),
-      medida_aplicada: medidaAplicada.trim() || selectedRegItem.medidaSugerida,
+      medida_aplicada: finalMedida,
+      suspensao_dias: resolvedSuspensaoDias,
       responsavel_registro: userDisplayName,
       created_at: existing?.created_at || now,
       updated_at: now,
@@ -532,6 +581,43 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                 </div>
 
                 <div className="md:col-span-6 space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                    <div className={suspensaoOption === 'OUTRA' ? 'sm:col-span-8' : 'sm:col-span-12'}>
+                      <label className="block text-xs font-semibold text-[#0F172A]">
+                        Suspensão Disciplinar (alimenta Estatísticas)
+                      </label>
+                      <select
+                        value={suspensaoOption}
+                        onChange={(e) =>
+                          setSuspensaoOption(
+                            e.target.value as 'NENHUMA' | '2' | '5' | 'OUTRA'
+                          )
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                      >
+                        <option value="NENHUMA">Sem suspensão</option>
+                        <option value="2">Suspensão de 2 dias</option>
+                        <option value="5">Suspensão de 5 dias</option>
+                        <option value="OUTRA">Outra quantidade de dias</option>
+                      </select>
+                    </div>
+                    {suspensaoOption === 'OUTRA' && (
+                      <div className="sm:col-span-4">
+                        <label className="block text-xs font-semibold text-[#0F172A]">
+                          Qtd. Dias
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={suspensaoDiasCustom}
+                          onChange={(e) => setSuspensaoDiasCustom(e.target.value)}
+                          className="mt-1.5 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-sm font-semibold text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-[#0F172A]">
                       Medida Educativa / Encaminhamento Aplicado
@@ -731,9 +817,14 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                       </td>
                       <td className="px-3.5 py-3 max-w-md">
                         <p className="text-[#0F172A] line-clamp-2">{occ.relato}</p>
-                        <p className="mt-0.5 text-[11px] text-[#475569] line-clamp-1">
-                          Medida: {occ.medida_aplicada}
-                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[#475569]">
+                          <span className="line-clamp-1">Medida: {occ.medida_aplicada}</span>
+                          {typeof occ.suspensao_dias === 'number' && occ.suspensao_dias > 0 && (
+                            <span className="rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-[#DC2626] whitespace-nowrap">
+                              Suspensão: {occ.suspensao_dias} dia(s)
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3.5 py-3 text-[#475569] whitespace-nowrap">
                         {cleanAuthor}
@@ -806,6 +897,9 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                 `Estudante: ${studentById.get(pendingSaveOcc.student_id)?.nome_completo || '—'} (${pendingSaveOcc.turma})`,
                 `Classificação: ${pendingSaveOcc.classificacao} · ${pendingSaveOcc.artigo}, Inciso ${pendingSaveOcc.inciso}`,
                 `Data: ${formatDateBr(pendingSaveOcc.data)}`,
+                pendingSaveOcc.suspensao_dias
+                  ? `Suspensão: ${pendingSaveOcc.suspensao_dias} dia(s)`
+                  : 'Sem suspensão aplicada',
               ]
             : undefined
         }

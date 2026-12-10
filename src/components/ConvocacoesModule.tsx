@@ -138,6 +138,12 @@ const TURNO_STYLE: Record<
   },
 };
 
+const SETOR_BADGE_STYLES: Record<ConvocacaoSetor, string> = {
+  COORDENAÇÃO: 'border-blue-300 bg-blue-100 text-blue-900',
+  PEDAGÓGICO: 'border-emerald-300 bg-emerald-100 text-emerald-900',
+  APIOE: 'border-purple-300 bg-purple-100 text-purple-900',
+};
+
 export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   anoLetivo,
   activeTurno,
@@ -605,12 +611,15 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono text-[10px] font-bold text-[#DC2626]">
                         {item.numeroConvocacao}ª Convocação
                       </span>
-                      <span className="text-slate-300">·</span>
-                      <span className="text-[10px] font-semibold text-[#1C2F57]">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                          SETOR_BADGE_STYLES[item.setor]
+                        }`}
+                      >
                         {item.setor}
                       </span>
                     </div>
@@ -1083,9 +1092,13 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                       <span>{ev.numeroConvocacao}ª</span>
                                     </div>
                                     <p className="truncate font-semibold">{ev.student_name}</p>
-                                    <p className="truncate text-[9px] text-[#475569]">
+                                    <span
+                                      className={`mt-1 inline-block rounded border px-1.5 py-0.5 text-[9px] font-bold ${
+                                        SETOR_BADGE_STYLES[ev.setor]
+                                      }`}
+                                    >
                                       {ev.setor}
-                                    </p>
+                                    </span>
                                   </div>
                                 );
                               })
@@ -1223,9 +1236,16 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                 <p className="truncate font-semibold text-[#0F172A]">
                                   {ev.student_name}
                                 </p>
-                                <p className="text-[11px] text-[#475569]">
-                                  {ev.setor} · {ev.responsavelConvocado}
-                                </p>
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#475569]">
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                      SETOR_BADGE_STYLES[ev.setor]
+                                    }`}
+                                  >
+                                    {ev.setor}
+                                  </span>
+                                  <span className="truncate">{ev.responsavelConvocado}</span>
+                                </div>
                               </div>
                               <button
                                 type="button"
@@ -1258,6 +1278,17 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
             <p className="text-xs text-[#475569]">
               Agende horários, registre comparecimento ou abra convocações sequenciais automáticas.
             </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-semibold text-[#475569]">Setores:</span>
+              {SETORES.map((s) => (
+                <span
+                  key={s}
+                  className={`rounded border px-2 py-0.5 text-[10px] font-bold ${SETOR_BADGE_STYLES[s]}`}
+                >
+                  {s}
+                </span>
+              ))}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1361,7 +1392,11 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                         >
                           {c.turnoAgenda}
                         </span>
-                        <span className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-semibold text-[#1C2F57]">
+                        <span
+                          className={`rounded-md border px-2.5 py-0.5 text-[11px] font-bold ${
+                            SETOR_BADGE_STYLES[c.setor]
+                          }`}
+                        >
                           {c.setor}
                         </span>
                         {c.status === 'CONCLUIDA' ? (

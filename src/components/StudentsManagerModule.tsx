@@ -128,11 +128,17 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   const [pai, setPai] = useState('');
   const [enderecoUnificado, setEnderecoUnificado] = useState('');
   const [fotoUrl, setFotoUrl] = useState('');
-  const [acompanhamentos, setAcompanhamentos] = useState<AcompanhamentoSetorial[]>([]);
   const [contatos, setContatos] = useState<StudentContact[]>([
     { nome: '', telefone: '', parentesco: 'Mãe' },
   ]);
   const [syncDocOnSave, setSyncDocOnSave] = useState(true);
+
+  // Painel superior dedicado: Estudantes em Acompanhamento
+  const [quickTurma, setQuickTurma] = useState('');
+  const [quickStudentId, setQuickStudentId] = useState('');
+  const [quickSetor, setQuickSetor] = useState<AcompanhamentoSetorial>('APOIE');
+  const [panelFilterSetor, setPanelFilterSetor] = useState<'TODOS' | AcompanhamentoSetorial>('TODOS');
+  const [isUpdatingSector, setIsUpdatingSector] = useState(false);
 
   // Importação em lote para AEE (Modal dedicado)
   const [showAeeModal, setShowAeeModal] = useState(false);
@@ -177,6 +183,33 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [students]);
 
+  const effectiveQuickTurma = useMemo(() => {
+    if (quickTurma && turmas.includes(quickTurma)) return quickTurma;
+    return turmas[0] || '';
+  }, [quickTurma, turmas]);
+
+  const quickStudentsInTurma = useMemo(() => {
+    if (!effectiveQuickTurma) return [];
+    return students
+      .filter((s) => s.turma === effectiveQuickTurma)
+      .sort((a, b) => a.nome_completo.localeCompare(b.nome_completo, 'pt-BR'));
+  }, [students, effectiveQuickTurma]);
+
+  const accompaniedStudents = useMemo(() => {
+    return students
+      .filter((s) => (s.acompanhamentos || []).length > 0)
+      .filter((s) =>
+        panelFilterSetor === 'TODOS'
+          ? true
+          : (s.acompanhamentos || []).includes(panelFilterSetor)
+      )
+      .sort(
+        (a, b) =>
+          a.turma.localeCompare(b.turma, 'pt-BR') ||
+          a.nome_completo.localeCompare(b.nome_completo, 'pt-BR')
+      );
+  }, [students, panelFilterSetor]);
+
   const studentsMissingDoc = useMemo(
     () => students.filter((s) => !s.google_doc_id),
     [students]
@@ -218,7 +251,6 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     setPai('');
     setEnderecoUnificado('');
     setFotoUrl('');
-    setAcompanhamentos([]);
     setContatos([{ nome: '', telefone: '', parentesco: 'Mãe' }]);
   };
 
@@ -234,7 +266,6 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     setPai(st.filiacao.pai);
     setEnderecoUnificado(st.endereco_unificado || '');
     setFotoUrl(st.foto_url);
-    setAcompanhamentos(st.acompanhamentos ? [...st.acompanhamentos] : []);
     setContatos(
       st.contatos.length > 0
         ? st.contatos
@@ -274,11 +305,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
       foto_drive_id: editingStudent?.foto_drive_id,
       historico_2025: editingStudent?.historico_2025,
       historico_ano_anterior: editingStudent?.historico_ano_anterior,
-      acompanhamentos: editingStudent
-        ? acompanhamentos.length > 0
-          ? acompanhamentos
-          : undefined
-        : undefined,
+      acompanhamentos: editingStudent?.acompanhamentos,
       google_doc_id: editingStudent?.google_doc_id,
       google_doc_url: editingStudent?.google_doc_url,
       created_at: editingStudent?.created_at || now,
@@ -566,41 +593,254 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
               Estudantes — {anoLetivo} ({turno})
             </h1>
             <p className="text-xs text-[#475569]">
-              Cadastro escolar, dossiês individuais e controle sigiloso de acompanhamento setorial (APOIE, AEE, PEDAGÓGICO).
+              Cadastro escolar, dossiês individuais e painel sigiloso de acompanhamento setorial (APOIE, AEE, PEDAGÓGICO).
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {canViewSectors && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                {ALL_SETORES.map((s) => {
-                  const count = students.filter((st) =>
-                    (st.acompanhamentos || []).includes(s)
-                  ).length;
-                  return (
-                    <span
-                      key={s}
-                      className={`rounded-md border px-2.5 py-1 font-bold ${SETOR_TAG_STYLES[s]}`}
-                    >
-                      {s}: {count}
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-
-            {canManageSectors && (
-              <button
-                type="button"
-                onClick={handleOpenAeeModal}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-4 py-2 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Importar Planilha AEE</span>
-              </button>
-            )}
+          <div className="text-xs font-semibold text-[#475569] tabular-nums">
+            Total no turno: <strong className="text-[#1C2F57]">{students.length}</strong> estudante(s)
           </div>
         </div>
       </section>
+
+      {/* Painel Superior Dedicado: Estudantes em Acompanhamento */}
+      {canViewSectors && (
+        <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+          <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-[#1C2F57] p-2.5 text-white shrink-0">
+                <Shield className="h-5 w-5 text-[#F08A1D]" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C2F57]">
+                  Estudantes em Acompanhamento ({accompaniedStudents.length})
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  Gerenciamento centralizado e sigiloso por setor (uso exclusivo do sistema — nunca exportado ao Google Docs).
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {ALL_SETORES.map((s) => {
+                const count = students.filter((st) =>
+                  (st.acompanhamentos || []).includes(s)
+                ).length;
+                const isSelected = panelFilterSetor === s;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() =>
+                      setPanelFilterSetor((prev) => (prev === s ? 'TODOS' : s))
+                    }
+                    className={`rounded-md border px-2.5 py-1 text-xs font-bold tabular-nums transition-all ${
+                      SETOR_TAG_STYLES[s]
+                    } ${isSelected ? 'ring-2 ring-[#1C2F57]/30' : 'opacity-90 hover:opacity-100'}`}
+                  >
+                    {s}: {count}
+                  </button>
+                );
+              })}
+
+              {canManageSectors && (
+                <button
+                  type="button"
+                  onClick={handleOpenAeeModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Importar Planilha AEE</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Formulário rápido para vincular estudante já cadastrado ao acompanhamento setorial */}
+          {canManageSectors && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!quickStudentId) return;
+                const target = students.find((st) => st.student_id === quickStudentId);
+                if (!target) return;
+                const current = target.acompanhamentos || [];
+                if (current.includes(quickSetor)) return;
+                setIsUpdatingSector(true);
+                try {
+                  await onUpdateAcompanhamentos(target, [...current, quickSetor]);
+                  setQuickStudentId('');
+                } finally {
+                  setIsUpdatingSector(false);
+                }
+              }}
+              className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 md:grid-cols-12 md:items-end"
+            >
+              <div className="md:col-span-3">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  1. Turma
+                </label>
+                <select
+                  value={effectiveQuickTurma}
+                  onChange={(e) => {
+                    setQuickTurma(e.target.value);
+                    setQuickStudentId('');
+                  }}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+                >
+                  {turmas.length === 0 && <option value="">Sem turmas</option>}
+                  {turmas.map((tm) => (
+                    <option key={tm} value={tm}>
+                      {tm}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  2. Nome do Estudante
+                </label>
+                <select
+                  required
+                  value={quickStudentId}
+                  onChange={(e) => setQuickStudentId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A]"
+                >
+                  <option value="">
+                    Selecione ({quickStudentsInTurma.length} na turma)...
+                  </option>
+                  {quickStudentsInTurma.map((st) => (
+                    <option key={st.student_id} value={st.student_id}>
+                      {st.nome_completo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-3">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  3. Tipo de Acompanhamento
+                </label>
+                <select
+                  value={quickSetor}
+                  onChange={(e) => setQuickSetor(e.target.value as AcompanhamentoSetorial)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57]"
+                >
+                  {ALL_SETORES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-2">
+                <button
+                  type="submit"
+                  disabled={isUpdatingSector || !quickStudentId}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1C2F57] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{isUpdatingSector ? 'Salvando...' : 'Adicionar Acompanhamento'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Lista de estudantes atualmente em acompanhamento */}
+          {accompaniedStudents.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#CBD5E1] py-7 text-center text-xs text-[#475569]">
+              Nenhum estudante vinculado ao acompanhamento setorial para o filtro atual.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+              {accompaniedStudents.map((st) => {
+                const setores = st.acompanhamentos || [];
+                return (
+                  <div
+                    key={st.student_id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5"
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDossier(st)}
+                          className="truncate text-left text-xs font-bold text-[#1C2F57] hover:underline"
+                        >
+                          {st.nome_completo}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#475569]">
+                        {st.turma} · {st.turno}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {setores.map((sec) => (
+                          <span
+                            key={sec}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold ${SETOR_TAG_STYLES[sec]}`}
+                          >
+                            <span>{sec}</span>
+                            {canManageSectors && (
+                              <button
+                                type="button"
+                                disabled={isUpdatingSector}
+                                onClick={async () => {
+                                  setIsUpdatingSector(true);
+                                  try {
+                                    await onUpdateAcompanhamentos(
+                                      st,
+                                      setores.filter((item) => item !== sec)
+                                    );
+                                  } finally {
+                                    setIsUpdatingSector(false);
+                                  }
+                                }}
+                                title={`Remover ${sec}`}
+                                className="rounded p-0.5 hover:bg-black/10"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenDossier(st)}
+                        title="Abrir Ficha Individual"
+                        className="rounded-md border border-[#E2E8F0] bg-white p-1.5 text-[#1C2F57] hover:bg-slate-100"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                      </button>
+                      {canManageSectors && (
+                        <button
+                          type="button"
+                          disabled={isUpdatingSector}
+                          onClick={async () => {
+                            setIsUpdatingSector(true);
+                            try {
+                              await onUpdateAcompanhamentos(st, []);
+                            } finally {
+                              setIsUpdatingSector(false);
+                            }
+                          }}
+                          className="rounded-md border border-red-200 bg-white px-2 py-1 text-[10px] font-semibold text-[#DC2626] hover:bg-red-50 disabled:opacity-50"
+                        >
+                          Encerrar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Importação em Lote (.xlsx / .csv) - Apenas Admin */}
       {isAdmin && (
@@ -1090,54 +1330,6 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
             ))}
           </div>
 
-          {/* Acompanhamento Setorial somente na edição de estudante já cadastrado */}
-          {canManageSectors && Boolean(editingStudent) && (
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1C2F57]">
-                  <Shield className="h-3.5 w-3.5 text-[#F08A1D]" />
-                  <span>Acompanhamento Setorial (Seleção Múltipla)</span>
-                </span>
-                <span className="text-[11px] text-[#475569]">
-                  Sigiloso · Não sincronizado com Google Docs
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-4 pt-1">
-                {ALL_SETORES.map((setor) => {
-                  const checked = acompanhamentos.includes(setor);
-                  return (
-                    <label
-                      key={setor}
-                      className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#0F172A]"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setAcompanhamentos((prev) =>
-                              prev.includes(setor) ? prev : [...prev, setor]
-                            );
-                          } else {
-                            setAcompanhamentos((prev) =>
-                              prev.filter((item) => item !== setor)
-                            );
-                          }
-                        }}
-                        className="h-4 w-4 accent-[#1C2F57]"
-                      />
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[11px] ${SETOR_TAG_STYLES[setor]}`}
-                      >
-                        {setor}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <label className="flex items-center gap-2 text-xs text-[#0F172A]">
               <input
@@ -1276,50 +1468,17 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                       {canViewSectors && (
                         <td className="px-3.5 py-3">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {activeSectors.map((sec) => (
-                              <span
-                                key={sec}
-                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold ${SETOR_TAG_STYLES[sec]}`}
-                              >
-                                <span>{sec}</span>
-                                {canManageSectors && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void onUpdateAcompanhamentos(
-                                        st,
-                                        activeSectors.filter((s) => s !== sec)
-                                      )
-                                    }
-                                    title={`Remover ${sec}`}
-                                    className="rounded hover:bg-black/10"
-                                  >
-                                    <X className="h-2.5 w-2.5" />
-                                  </button>
-                                )}
-                              </span>
-                            ))}
-                            {canManageSectors &&
-                              ALL_SETORES.filter((s) => !activeSectors.includes(s)).map(
-                                (sec) => (
-                                  <button
-                                    key={sec}
-                                    type="button"
-                                    onClick={() =>
-                                      void onUpdateAcompanhamentos(st, [
-                                        ...activeSectors,
-                                        sec,
-                                      ])
-                                    }
-                                    title={`Adicionar acompanhamento ${sec}`}
-                                    className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 text-[10px] font-medium text-[#475569] hover:border-[#1C2F57] hover:text-[#1C2F57]"
-                                  >
-                                    +{sec}
-                                  </button>
-                                )
-                              )}
-                            {!canManageSectors && activeSectors.length === 0 && (
+                            {activeSectors.length === 0 ? (
                               <span className="text-slate-400">—</span>
+                            ) : (
+                              activeSectors.map((sec) => (
+                                <span
+                                  key={sec}
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-bold ${SETOR_TAG_STYLES[sec]}`}
+                                >
+                                  {sec}
+                                </span>
+                              ))
                             )}
                           </div>
                         </td>

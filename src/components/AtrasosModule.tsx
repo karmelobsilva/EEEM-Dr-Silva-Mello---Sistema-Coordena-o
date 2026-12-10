@@ -2,12 +2,14 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar as CalendarIcon,
+  Check,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
+  CheckSquare,
   Clock,
   FileText,
+  History,
   Search,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,31 +33,14 @@ interface AtrasosModuleProps {
   atrasos: AtrasoRecord[];
   userRole: UserRole;
   permissions: UserPermissions;
-  onRegisterAtraso: (
-    student: Student,
+  onBatchRegisterAtrasos: (
+    students: Student[],
     date: string,
     observacao?: string
-  ) => Promise<{ autoCreatedOccurrence: boolean }>;
+  ) => Promise<{ savedCount: number; autoOccurrenceStudents: string[] }>;
   onDeleteAtraso: (atraso: AtrasoRecord) => Promise<void>;
   onOpenDossier: (student: Student) => void;
 }
-
-const MONTHS_PT = [
-  'Janeiro',
-  'Fevereiro',
-  'Março',
-  'Abril',
-  'Maio',
-  'Junho',
-  'Julho',
-  'Agosto',
-  'Setembro',
-  'Outubro',
-  'Novembro',
-  'Dezembro',
-];
-
-const WEEKDAYS_SHORT = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 
 function getTodayIso(): string {
   const now = new Date();
@@ -73,30 +58,35 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
   atrasos,
   userRole,
   permissions,
-  onRegisterAtraso,
+  onBatchRegisterAtrasos,
   onDeleteAtraso,
   onOpenDossier,
 }) => {
   const canRegister = userRole === 'ADMIN' || permissions.registrarAtrasos;
   const todayIso = getTodayIso();
 
+  // Passo 1: Data única no topo (pré-preenchida com hoje) + filtros
+  const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [batchObs, setBatchObs] = useState<string>('');
   const [selectedTurma, setSelectedTurma] = useState<string>('TODAS');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Bottom-sheet / Modal de lançamento de atraso para o estudante clicado
-  const [activeStudent, setActiveStudent] = useState<Student | null>(null);
-  const [delayDate, setDelayDate] = useState<string>(todayIso);
-  const [delayObs, setDelayObs] = useState<string>('');
-  const [calMonthDate, setCalMonthDate] = useState<string>(todayIso);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lastFeedback, setLastFeedback] = useState<{
-    autoCreated: boolean;
-    studentName: string;
-    date: string;
-  } | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<AtrasoRecord | null>(null);
+  // Passo 2: Seleção múltipla nos cards
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  // Agrupamento de atrasos por estudante
+  // Passo 3: Submissão em lote e feedback
+  const [isSubmittingBatch, setIsSubmittingBatch] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<{
+    date: string;
+    savedCount: number;
+    autoOccurrenceStudents: string[];
+  } | null>(null);
+
+  // Modal secundário apenas para consultar histórico e excluir atraso não convertido
+  const [historyStudent, setHistoryStudent] = useState<Student | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<AtrasoRecord | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   const delaysByStudent = useMemo(() => {
     const map = new Map<string, AtrasoRecord[]>();
     for (const a of atrasos) {
@@ -107,16 +97,25 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
     return map;
   }, [atrasos]);
 
-  // Turmas disponíveis no turno
+  const studentsWithDelayOnSelectedDate = useMemo(() => {
+    const set = new Set<string>();
+    if (!selectedDate) return set;
+    for (const a of atrasos) {
+      if (a.data === selectedDate) {
+        set.add(a.student_id);
+      }
+    }
+    return set;
+  }, [atrasos, selectedDate]);
+
   const turmas = useMemo(() => {
     const set = new Set(students.map((s) => s.turma));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [students]);
 
-  // Estudantes agrupados por turma (respeitando filtro)
-  const groupedByTurma = useMemo(() => {
+  const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = students
+    return students
       .filter((s) => (selectedTurma === 'TODAS' ? true : s.turma === selectedTurma))
       .filter((s) =>
         !q
@@ -130,82 +129,84 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
           a.turma.localeCompare(b.turma, 'pt-BR') ||
           a.nome_completo.localeCompare(b.nome_completo, 'pt-BR')
       );
+  }, [students, selectedTurma, searchQuery]);
 
+  const groupedByTurma = useMemo(() => {
     const groups = new Map<string, Student[]>();
-    for (const st of filtered) {
+    for (const st of filteredStudents) {
       const arr = groups.get(st.turma) || [];
       arr.push(st);
       groups.set(st.turma, arr);
     }
     return Array.from(groups.entries());
-  }, [students, selectedTurma, searchQuery]);
+  }, [filteredStudents]);
 
-  const activeStudentDelays = useMemo(() => {
-    if (!activeStudent) return [];
-    return (delaysByStudent.get(activeStudent.student_id) || [])
+  const selectedStudentsList = useMemo(
+    () => students.filter((s) => selectedIds.has(s.student_id)),
+    [students, selectedIds]
+  );
+
+  const studentsReachingThirdDelay = useMemo(() => {
+    return selectedStudentsList.filter((st) => {
+      const stDelays = delaysByStudent.get(st.student_id) || [];
+      const pending = stDelays.filter((d) => !d.convertido_em_ocorrencia_id).length;
+      return pending >= 2;
+    });
+  }, [selectedStudentsList, delaysByStudent]);
+
+  const historyStudentDelays = useMemo(() => {
+    if (!historyStudent) return [];
+    return (delaysByStudent.get(historyStudent.student_id) || [])
       .slice()
       .sort((a, b) => b.data.localeCompare(a.data));
-  }, [activeStudent, delaysByStudent]);
+  }, [historyStudent, delaysByStudent]);
 
-  const activeStudentPendingDelays = useMemo(
-    () => activeStudentDelays.filter((d) => !d.convertido_em_ocorrencia_id),
-    [activeStudentDelays]
-  );
-
-  const activeStudentLoggedDates = useMemo(
-    () => new Set(activeStudentDelays.map((d) => d.data)),
-    [activeStudentDelays]
-  );
-
-  // Calendário mensal do modal
-  const [calYear, calMonth] = useMemo(() => {
-    const [y, m] = calMonthDate.split('-').map(Number);
-    return [y || 2026, (m || 1) - 1];
-  }, [calMonthDate]);
-
-  const monthCells = useMemo(() => {
-    const firstWeekday = new Date(calYear, calMonth, 1).getDay();
-    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-    const cells: Array<{ day: number; iso: string } | null> = [];
-    for (let i = 0; i < firstWeekday; i++) cells.push(null);
-    for (let d = 1; d <= daysInMonth; d++) {
-      cells.push({
-        day: d,
-        iso: `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(d).padStart(
-          2,
-          '0'
-        )}`,
-      });
-    }
-    return cells;
-  }, [calYear, calMonth]);
-
-  const handleOpenStudentSheet = (st: Student) => {
-    setActiveStudent(st);
-    setDelayDate(todayIso);
-    setCalMonthDate(todayIso);
-    setDelayObs('');
-    setLastFeedback(null);
+  const toggleStudentSelection = (studentId: string) => {
+    if (!canRegister) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) {
+        next.delete(studentId);
+      } else {
+        next.add(studentId);
+      }
+      return next;
+    });
   };
 
-  const handleSubmitDelay = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canRegister || !activeStudent || !delayDate) return;
-    setIsSubmitting(true);
+  const handleSelectVisible = () => {
+    if (!canRegister) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const st of filteredStudents) {
+        next.add(st.student_id);
+      }
+      return next;
+    });
+  };
+
+  const handleClearSelection = () => {
+    setSelectedIds(new Set());
+  };
+
+  const handleConfirmBatch = async () => {
+    if (!canRegister || selectedStudentsList.length === 0 || !selectedDate) return;
+    setIsSubmittingBatch(true);
     try {
-      const res = await onRegisterAtraso(
-        activeStudent,
-        delayDate,
-        delayObs.trim() || undefined
+      const res = await onBatchRegisterAtrasos(
+        selectedStudentsList,
+        selectedDate,
+        batchObs.trim() || undefined
       );
-      setLastFeedback({
-        autoCreated: res.autoCreatedOccurrence,
-        studentName: activeStudent.nome_completo,
-        date: delayDate,
+      setBatchFeedback({
+        date: selectedDate,
+        savedCount: res.savedCount,
+        autoOccurrenceStudents: res.autoOccurrenceStudents,
       });
-      setDelayObs('');
+      setSelectedIds(new Set());
+      setBatchObs('');
     } finally {
-      setIsSubmitting(false);
+      setIsSubmittingBatch(false);
     }
   };
 
@@ -219,9 +220,9 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
   );
 
   return (
-    <div className="space-y-4">
-      {/* Cabeçalho Mobile-First Compacto */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 sm:p-5 space-y-3">
+    <div className="space-y-4 pb-24">
+      {/* Cabeçalho + Passo 1: Seletor Único de Data no Topo */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#F08A1D] text-white shrink-0">
@@ -229,17 +230,18 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
             </div>
             <div>
               <h1 className="font-display text-base font-bold text-[#1C2F57] sm:text-lg">
-                Registro Rápido de Atrasos
+                Registro Diário em Lote de Atrasos
               </h1>
               <p className="text-xs text-[#475569]">
-                Toque na foto do estudante · A cada <strong>3 atrasos</strong> gera ocorrência no Art. 219, Inciso I
+                1º Escolha a data · 2º Selecione os alunos atrasados · 3º Confirme em lote (3º atraso gera{' '}
+                <strong>Art. 219, Inciso I</strong>)
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-semibold tabular-nums">
+          <div className="flex items-center gap-2.5 text-xs font-semibold tabular-nums">
             <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[#1C2F57]">
-              Pendentes: {totalPendingCycleCount}
+              Pendentes no ciclo: {totalPendingCycleCount}
             </span>
             <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[#475569]">
               Convertidos: {totalConvertedCount}
@@ -247,7 +249,98 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
           </div>
         </div>
 
-        {/* Controles grandes para toque (Mobile-First >= 44px) */}
+        {/* Passo 1: Data do Atraso + Observação do lote */}
+        <div className="rounded-xl border border-[#1C2F57]/20 bg-[#F8FAFC] p-3.5 sm:p-4">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-end">
+            <div className="lg:col-span-5">
+              <label
+                htmlFor="batch-delay-date"
+                className="flex items-center gap-1.5 text-xs font-bold text-[#1C2F57]"
+              >
+                <CalendarIcon className="h-4 w-4 text-[#F08A1D]" />
+                <span>Passo 1 · Data do Atraso</span>
+              </label>
+              <div className="mt-1.5 flex items-center gap-2">
+                <input
+                  id="batch-delay-date"
+                  type="date"
+                  required
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="min-h-[44px] flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3.5 font-mono text-sm font-bold text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayIso)}
+                  className="min-h-[44px] rounded-xl border border-[#E2E8F0] bg-white px-4 text-xs font-bold text-[#1C2F57] hover:bg-slate-100"
+                >
+                  Hoje
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <label
+                htmlFor="batch-delay-obs"
+                className="block text-xs font-semibold text-[#475569]"
+              >
+                Observação / Horário de chegada para o lote (opcional)
+              </label>
+              <input
+                id="batch-delay-obs"
+                type="text"
+                value={batchObs}
+                onChange={(e) => setBatchObs(e.target.value)}
+                placeholder="Ex.: Entrada após 07h20"
+                className="mt-1.5 min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Feedback do último lote registrado */}
+        {batchFeedback && (
+          <div
+            role="status"
+            className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-xs ${
+              batchFeedback.autoOccurrenceStudents.length > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <p className="font-bold">
+                  {batchFeedback.savedCount} atraso(s) registrado(s) em{' '}
+                  {formatDateBr(batchFeedback.date)}!
+                </p>
+                {batchFeedback.autoOccurrenceStudents.length > 0 && (
+                  <p className="mt-0.5">
+                    Ocorrência automática (<strong>Art. 219, Inciso I</strong>) e Google Doc atualizados para:{' '}
+                    <strong>{batchFeedback.autoOccurrenceStudents.join(', ')}</strong>.
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBatchFeedback(null)}
+              className="rounded-lg p-1 hover:bg-black/5"
+              aria-label="Fechar aviso"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {!canRegister && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-900">
+            Seu perfil possui apenas permissão de consulta para atrasos.
+          </div>
+        )}
+
+        {/* Turno + Busca */}
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <div className="flex items-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-1 shrink-0">
             {(['Matutino', 'Integral'] as Turno[]).map((t) => (
@@ -256,6 +349,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedTurma('TODAS');
+                  setSelectedIds(new Set());
                   onChangeTurno(t);
                 }}
                 className={`min-h-[44px] flex-1 rounded-lg px-4 text-xs font-bold transition-colors sm:flex-initial ${
@@ -275,19 +369,19 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar estudante por nome ou turma..."
+              placeholder="Buscar estudante por nome, turma ou SEGES..."
               className="min-h-[44px] w-full rounded-xl border border-[#E2E8F0] pl-10 pr-3 text-sm text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Filtro horizontal de Turmas com alvo >= 44px */}
+        {/* Filtro horizontal de Turmas */}
         {turmas.length > 0 && (
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <button
               type="button"
               onClick={() => setSelectedTurma('TODAS')}
-              className={`min-h-[44px] shrink-0 rounded-xl px-4 text-xs font-bold transition-colors ${
+              className={`min-h-[42px] shrink-0 rounded-xl px-4 text-xs font-bold transition-colors ${
                 selectedTurma === 'TODAS'
                   ? 'bg-[#F08A1D] text-white'
                   : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
@@ -300,7 +394,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                 key={t}
                 type="button"
                 onClick={() => setSelectedTurma(t)}
-                className={`min-h-[44px] shrink-0 rounded-xl px-4 text-xs font-bold transition-colors ${
+                className={`min-h-[42px] shrink-0 rounded-xl px-4 text-xs font-bold transition-colors ${
                   selectedTurma === t
                     ? 'bg-[#F08A1D] text-white'
                     : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
@@ -311,9 +405,50 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
             ))}
           </div>
         )}
+
+        {/* Barra de controle de seleção (Passo 2) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3 py-1.5 font-bold text-white tabular-nums">
+              <CheckSquare className="h-3.5 w-3.5 text-[#F08A1D]" />
+              <span>{selectedIds.size} aluno(s) selecionado(s)</span>
+            </span>
+            {studentsReachingThirdDelay.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-950">
+                <AlertTriangle className="h-3.5 w-3.5 text-[#F08A1D]" />
+                <span>
+                  {studentsReachingThirdDelay.length} atingirá(ão) o 3º atraso (Art. 219 I)
+                </span>
+              </span>
+            )}
+          </div>
+
+          {canRegister && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSelectVisible}
+                disabled={filteredStudents.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 disabled:opacity-50"
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>Selecionar visíveis ({filteredStudents.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                disabled={selectedIds.size === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Square className="h-3.5 w-3.5" />
+                <span>Limpar seleção</span>
+              </button>
+            </div>
+          )}
+        </div>
       </section>
 
-      {/* Grade de Turmas e Fotos dos Estudantes */}
+      {/* Passo 2: Grade de Turmas e Cards Multi-selecionáveis */}
       {groupedByTurma.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-white py-12 text-center text-sm text-[#475569]">
           Nenhum estudante encontrado em {anoLetivo} ({turno}).
@@ -340,19 +475,44 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                   const pendingCount = stDelays.filter(
                     (d) => !d.convertido_em_ocorrencia_id
                   ).length;
+                  const isSelected = selectedIds.has(st.student_id);
+                  const alreadyLoggedToday = studentsWithDelayOnSelectedDate.has(
+                    st.student_id
+                  );
 
                   return (
-                    <button
+                    <div
                       key={st.student_id}
-                      type="button"
-                      onClick={() => handleOpenStudentSheet(st)}
-                      className={`group flex flex-col items-center rounded-xl border p-3 text-center transition-all active:scale-[0.98] ${
-                        pendingCount >= 2
-                          ? 'border-amber-300 bg-amber-50/50 hover:border-[#F08A1D]'
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isSelected}
+                      onClick={() => toggleStudentSelection(st.student_id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggleStudentSelection(st.student_id);
+                        }
+                      }}
+                      className={`group relative flex cursor-pointer flex-col items-center rounded-xl border-2 p-3 text-center transition-all select-none ${
+                        isSelected
+                          ? 'border-[#1C2F57] bg-[#1C2F57]/5 shadow-md ring-2 ring-[#F08A1D]/50'
+                          : pendingCount >= 2
+                          ? 'border-amber-300 bg-amber-50/40 hover:border-[#F08A1D]'
                           : 'border-[#E2E8F0] bg-[#F8FAFC]/60 hover:border-[#1C2F57] hover:bg-white'
                       }`}
                     >
-                      <div className="relative">
+                      {/* Badge de seleção (canto superior esquerdo) */}
+                      <span
+                        className={`absolute left-2.5 top-2.5 z-10 flex h-6 w-6 items-center justify-center rounded-full border transition-colors ${
+                          isSelected
+                            ? 'border-[#1C2F57] bg-[#1C2F57] text-white'
+                            : 'border-[#CBD5E1] bg-white/90 text-transparent group-hover:border-[#1C2F57]'
+                        }`}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </span>
+
+                      <div className="relative mt-1">
                         <DrivePhoto
                           accessToken={accessToken}
                           driveFileId={st.foto_drive_id}
@@ -377,12 +537,32 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                       <p className="mt-2.5 line-clamp-2 text-xs font-bold leading-snug text-[#0F172A] group-hover:text-[#1C2F57]">
                         {st.nome_completo}
                       </p>
-                      <span className="mt-1 font-mono text-[10px] text-[#475569] tabular-nums">
-                        {stDelays.length > 0
-                          ? `${stDelays.length} atraso(s) no ano`
-                          : 'Sem atrasos'}
-                      </span>
-                    </button>
+
+                      <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                        <span className="font-mono text-[10px] text-[#475569] tabular-nums">
+                          {stDelays.length > 0
+                            ? `${stDelays.length} atraso(s)`
+                            : 'Sem atrasos'}
+                        </span>
+                        {alreadyLoggedToday && (
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                            Já lançado
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setHistoryStudent(st);
+                        }}
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#1C2F57] hover:bg-slate-100"
+                      >
+                        <History className="h-3 w-3 text-[#F08A1D]" />
+                        <span>Histórico</span>
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -391,33 +571,83 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
         </div>
       )}
 
-      {/* Modal / Bottom Sheet Mobile-First para Lançamento de Data do Atraso */}
-      {activeStudent && (
+      {/* Passo 3: Barra Fixa Inferior de Confirmação em Lote */}
+      {canRegister && selectedIds.size > 0 && (
+        <div className="fixed bottom-4 left-1/2 z-40 w-[calc(100%-2rem)] max-w-3xl -translate-x-1/2 rounded-2xl border border-[#1C2F57]/20 bg-[#1C2F57] px-4 py-3.5 text-white shadow-2xl sm:px-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-200">
+                Data selecionada:{' '}
+                <strong className="font-mono text-white">
+                  {selectedDate ? formatDateBr(selectedDate) : '—'}
+                </strong>
+                {batchObs.trim() ? ` · "${batchObs.trim()}"` : ''}
+              </p>
+              <p className="truncate text-[11px] text-slate-300">
+                {selectedStudentsList.map((s) => s.nome_completo).join(', ')}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                disabled={isSubmittingBatch}
+                className="rounded-xl border border-white/25 px-3 py-2.5 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-50"
+              >
+                Limpar
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingBatch || !selectedDate}
+                onClick={handleConfirmBatch}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#F08A1D] px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-[#D97706] disabled:opacity-50 sm:text-sm"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>
+                  {isSubmittingBatch
+                    ? 'Registrando em lote...'
+                    : `Registrar Atrasos na Data Selecionada (${selectedIds.size} ${
+                        selectedIds.size === 1 ? 'aluno' : 'alunos'
+                      })`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal apenas para consulta do Histórico de Atrasos e exclusão individual */}
+      {historyStudent && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-[#E2E8F0] bg-white shadow-2xl sm:rounded-2xl">
-            {/* Cabeçalho do Sheet */}
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl border border-[#E2E8F0] bg-white shadow-2xl sm:rounded-2xl">
             <div className="flex items-center justify-between gap-3 bg-[#1C2F57] px-5 py-4 text-white">
               <div className="flex items-center gap-3 min-w-0">
                 <DrivePhoto
                   accessToken={accessToken}
-                  driveFileId={activeStudent.foto_drive_id}
-                  externalUrl={activeStudent.foto_url}
-                  studentName={activeStudent.nome_completo}
+                  driveFileId={historyStudent.foto_drive_id}
+                  externalUrl={historyStudent.foto_url}
+                  studentName={historyStudent.nome_completo}
                   className="h-12 w-10 rounded-lg shrink-0"
                   textClassName="text-sm font-bold"
                 />
                 <div className="min-w-0">
                   <h3 className="truncate font-display text-sm font-bold sm:text-base">
-                    {activeStudent.nome_completo}
+                    {historyStudent.nome_completo}
                   </h3>
                   <p className="text-xs text-slate-200">
-                    {activeStudent.turma} · Ciclo atual:{' '}
+                    {historyStudent.turma} · Ciclo atual:{' '}
                     <strong className="text-[#F08A1D]">
-                      {activeStudentPendingDelays.length}/3 atrasos pendentes
+                      {
+                        historyStudentDelays.filter(
+                          (d) => !d.convertido_em_ocorrencia_id
+                        ).length
+                      }
+                      /3 atrasos pendentes
                     </strong>
                   </p>
                 </div>
@@ -427,8 +657,8 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const target = activeStudent;
-                    setActiveStudent(null);
+                    const target = historyStudent;
+                    setHistoryStudent(null);
                     onOpenDossier(target);
                   }}
                   title="Abrir Ficha Individual"
@@ -438,7 +668,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveStudent(null)}
+                  onClick={() => setHistoryStudent(null)}
                   aria-label="Fechar"
                   className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25"
                 >
@@ -447,251 +677,57 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
               </div>
             </div>
 
-            {/* Corpo rolável */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {lastFeedback && (
-                <div
-                  role="status"
-                  className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-xs ${
-                    lastFeedback.autoCreated
-                      ? 'border-amber-300 bg-amber-50 text-amber-950'
-                      : 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                  }`}
-                >
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                  <div>
-                    <p className="font-bold">
-                      Atraso de {formatDateBr(lastFeedback.date)} registrado!
-                    </p>
-                    {lastFeedback.autoCreated && (
-                      <p className="mt-0.5">
-                        3 atrasos atingidos: ocorrência gerada automaticamente no{' '}
-                        <strong>Art. 219, Inciso I</strong> e sincronizada com o Google Doc.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
+            <div className="flex-1 overflow-y-auto p-5">
+              <h4 className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                Histórico de Atrasos em {anoLetivo} ({historyStudentDelays.length})
+              </h4>
 
-              {activeStudentPendingDelays.length === 2 && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F08A1D]" />
-                  <span>
-                    Este é o <strong>3º atraso pendente</strong> de{' '}
-                    {activeStudent.nome_completo}. Ao confirmar, o sistema gerará
-                    automaticamente uma ocorrência leve no{' '}
-                    <strong>Art. 219, Inciso I</strong> (<em>chegar atrasado às aulas</em>).
-                  </span>
-                </div>
-              )}
-
-              {!canRegister ? (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  Seu perfil possui apenas permissão de consulta para atrasos.
-                </div>
+              {historyStudentDelays.length === 0 ? (
+                <p className="mt-3 text-xs text-[#475569]">
+                  Nenhum atraso registrado para este estudante em {anoLetivo}.
+                </p>
               ) : (
-                <form onSubmit={handleSubmitDelay} className="space-y-4">
-                  {/* Data manual + atalho Hoje */}
-                  <div>
-                    <label className="block text-xs font-bold text-[#1C2F57]">
-                      Data do Atraso (entrada manual ou selecione no calendário)
-                    </label>
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <input
-                        type="date"
-                        required
-                        value={delayDate}
-                        onChange={(e) => {
-                          setDelayDate(e.target.value);
-                          if (e.target.value) setCalMonthDate(e.target.value);
-                        }}
-                        className="min-h-[48px] flex-1 rounded-xl border border-[#E2E8F0] px-3.5 font-mono text-sm font-semibold text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDelayDate(todayIso);
-                          setCalMonthDate(todayIso);
-                        }}
-                        className="min-h-[48px] rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 text-xs font-bold text-[#1C2F57] hover:bg-slate-100"
-                      >
-                        Hoje
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Calendário visual interativo do mês */}
-                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1C2F57]">
-                        <CalendarIcon className="h-4 w-4 text-[#F08A1D]" />
-                        <span>
-                          {MONTHS_PT[calMonth]} {calYear}
-                        </span>
-                      </span>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const prev = new Date(calYear, calMonth - 1, 1);
-                            setCalMonthDate(
-                              `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(
-                                2,
-                                '0'
-                              )}-01`
-                            );
-                          }}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#1C2F57]"
-                          aria-label="Mês anterior"
-                        >
-                          <ChevronLeft className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nxt = new Date(calYear, calMonth + 1, 1);
-                            setCalMonthDate(
-                              `${nxt.getFullYear()}-${String(nxt.getMonth() + 1).padStart(
-                                2,
-                                '0'
-                              )}-01`
-                            );
-                          }}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#1C2F57]"
-                          aria-label="Próximo mês"
-                        >
-                          <ChevronRight className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-[#475569]">
-                      {WEEKDAYS_SHORT.map((w, i) => (
-                        <div key={i} className="py-1">
-                          {w}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="grid grid-cols-7 gap-1">
-                      {monthCells.map((cell, idx) => {
-                        if (!cell) return <div key={`empty-${idx}`} className="h-11" />;
-                        const isSelected = delayDate === cell.iso;
-                        const isToday = todayIso === cell.iso;
-                        const hasLogged = activeStudentLoggedDates.has(cell.iso);
-
-                        return (
-                          <button
-                            key={cell.iso}
-                            type="button"
-                            onClick={() => setDelayDate(cell.iso)}
-                            className={`relative flex h-11 items-center justify-center rounded-xl font-mono text-xs font-bold transition-colors ${
-                              isSelected
-                                ? 'bg-[#1C2F57] text-white'
-                                : hasLogged
-                                ? 'border border-amber-300 bg-amber-100 text-amber-950'
-                                : isToday
-                                ? 'border border-[#F08A1D] bg-white text-[#F08A1D]'
-                                : 'bg-white text-[#0F172A] hover:bg-slate-100'
-                            }`}
-                          >
-                            {cell.day}
-                            {hasLogged && (
-                              <span
-                                className={`absolute bottom-1 h-1.5 w-1.5 rounded-full ${
-                                  isSelected ? 'bg-[#F08A1D]' : 'bg-[#DC2626]'
-                                }`}
-                              />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <p className="text-[11px] text-[#475569]">
-                      Dias com ponto vermelho indicam atrasos já lançados para este estudante.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#475569]">
-                      Observação / Horário de chegada (opcional)
-                    </label>
-                    <input
-                      type="text"
-                      value={delayObs}
-                      onChange={(e) => setDelayObs(e.target.value)}
-                      placeholder="Ex.: Chegou às 07h25"
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#E2E8F0] px-3.5 text-sm text-[#0F172A]"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting || !delayDate}
-                    className="min-h-[48px] w-full rounded-xl bg-[#F08A1D] px-4 text-sm font-bold text-white shadow-xs transition-colors hover:bg-[#D97706] disabled:opacity-50"
-                  >
-                    {isSubmitting
-                      ? 'Registrando atraso...'
-                      : `Confirmar Atraso (${formatDateBr(delayDate)})`}
-                  </button>
-                </form>
-              )}
-
-              {/* Histórico de atrasos do estudante */}
-              <div className="border-t border-[#E2E8F0] pt-4">
-                <h4 className="text-xs font-bold uppercase tracking-wide text-[#475569]">
-                  Histórico de Atrasos ({activeStudentDelays.length})
-                </h4>
-
-                {activeStudentDelays.length === 0 ? (
-                  <p className="mt-2 text-xs text-[#475569]">
-                    Nenhum atraso registrado para este estudante em {anoLetivo}.
-                  </p>
-                ) : (
-                  <ul className="mt-2 space-y-2">
-                    {activeStudentDelays.map((item) => (
-                      <li
-                        key={item.atraso_id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-bold text-[#1C2F57] tabular-nums">
-                              {formatDateBr(item.data)}
+                <ul className="mt-3 space-y-2">
+                  {historyStudentDelays.map((item) => (
+                    <li
+                      key={item.atraso_id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-[#1C2F57] tabular-nums">
+                            {formatDateBr(item.data)}
+                          </span>
+                          {item.convertido_em_ocorrencia_id ? (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Convertido em Art. 219 I
                             </span>
-                            {item.convertido_em_ocorrencia_id ? (
-                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                                Convertido em Art. 219 I
-                              </span>
-                            ) : (
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                No ciclo atual
-                              </span>
-                            )}
-                          </div>
-                          <p className="truncate text-[11px] text-[#475569]">
-                            {item.observacao ? `${item.observacao} · ` : ''}
-                            Por: {item.registrado_por}
-                          </p>
+                          ) : (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              No ciclo atual
+                            </span>
+                          )}
                         </div>
+                        <p className="truncate text-[11px] text-[#475569]">
+                          {item.observacao ? `${item.observacao} · ` : ''}
+                          Por: {item.registrado_por}
+                        </p>
+                      </div>
 
-                        {canRegister && !item.convertido_em_ocorrencia_id && (
-                          <button
-                            type="button"
-                            onClick={() => setPendingDelete(item)}
-                            title="Remover lançamento de atraso"
-                            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#DC2626] hover:bg-red-50 shrink-0"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                      {canRegister && !item.convertido_em_ocorrencia_id && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDelete(item)}
+                          title="Remover lançamento de atraso"
+                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#DC2626] hover:bg-red-50 shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
         </div>
@@ -711,16 +747,16 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
             : undefined
         }
         confirmLabel="Remover Atraso"
-        isProcessing={isSubmitting}
+        isProcessing={isDeleting}
         onCancel={() => setPendingDelete(null)}
         onConfirm={async () => {
           if (!pendingDelete) return;
-          setIsSubmitting(true);
+          setIsDeleting(true);
           try {
             await onDeleteAtraso(pendingDelete);
             setPendingDelete(null);
           } finally {
-            setIsSubmitting(false);
+            setIsDeleting(false);
           }
         }}
       />

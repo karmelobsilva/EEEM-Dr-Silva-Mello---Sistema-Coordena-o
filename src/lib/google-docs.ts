@@ -108,6 +108,14 @@ function extractPreservedLegacySection(doc: DocsDocument): string {
   return between;
 }
 
+function extractPreservedTermosCiencia(doc: DocsDocument): string {
+  const fullText = extractPlainTextFromElements(doc.body?.content || []);
+  const marker = 'TERMO DE CIÊNCIA DE ATENDIMENTO PRESENCIAL';
+  const idx = fullText.indexOf(marker);
+  if (idx === -1) return '';
+  return fullText.slice(idx).trim();
+}
+
 async function verifyOrCreateStudentDoc(
   accessToken: string,
   student: Student,
@@ -686,6 +694,7 @@ export async function syncStudentGoogleDoc(params: {
   const currentRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
   const currentDoc = (await currentRes.json()) as DocsDocument;
   const docPreservedLegacy = extractPreservedLegacySection(currentDoc);
+  const preservedTermos = extractPreservedTermosCiencia(currentDoc);
   const complementaryNotes =
     (student.historico_ano_anterior?.observacoes &&
       student.historico_ano_anterior.observacoes.trim()) ||
@@ -841,6 +850,20 @@ export async function syncStudentGoogleDoc(params: {
         fontSize: 10,
         color: darkText,
       });
+      if (typeof occ.suspensao_dias === 'number' && occ.suspensao_dias > 0) {
+        segments.push({
+          text: 'Suspensão Aplicada: ',
+          bold: true,
+          fontSize: 10,
+          color: { red: 0.86, green: 0.15, blue: 0.15 },
+        });
+        segments.push({
+          text: `${occ.suspensao_dias} dia(s)\n`,
+          bold: true,
+          fontSize: 10,
+          color: { red: 0.86, green: 0.15, blue: 0.15 },
+        });
+      }
       segments.push({
         text: 'Responsável pelo Registro: ',
         bold: true,
@@ -888,6 +911,14 @@ export async function syncStudentGoogleDoc(params: {
     fontSize: 8.5,
     color: mutedText,
   });
+
+  if (preservedTermos) {
+    segments.push({
+      text: `\n\n${preservedTermos}`,
+      fontSize: 10,
+      color: darkText,
+    });
+  }
 
   const fullText = segments.map((s) => s.text).join('');
   const requests: Array<Record<string, unknown>> = [];
@@ -941,6 +972,146 @@ export async function syncStudentGoogleDoc(params: {
   // Substitui primeiro a tabela abaixo da identificação e depois o cabeçalho superior
   await insertPreviousYearTable(accessToken, docId, student);
   await insertDualInstitutionalHeader(accessToken, docId);
+
+  return { docId, docUrl };
+}
+
+/**
+ * Insere ao final do Google Doc do estudante o bloco formal de Termo de Ciência
+ * após a conclusão de atendimento presencial do responsável.
+ */
+export async function appendTermoCienciaGoogleDoc(params: {
+  accessToken: string;
+  student: Student;
+  responsavelNome: string;
+  dataAtendimento: string;
+  setor?: string;
+  turmaFolderId: string;
+  anoLetivo: string;
+  occurrences: Occurrence[];
+  alertLogs?: AlertResetLog[];
+}): Promise<{ docId: string; docUrl: string }> {
+  const {
+    accessToken,
+    student,
+    responsavelNome,
+    dataAtendimento,
+    setor,
+    turmaFolderId,
+    anoLetivo,
+    occurrences,
+    alertLogs = [],
+  } = params;
+
+  let docId = student.google_doc_id || '';
+  let docUrl =
+    student.google_doc_url ||
+    (docId ? `https://docs.google.com/document/d/${docId}/edit` : '');
+
+  if (!docId) {
+    const synced = await syncStudentGoogleDoc({
+      accessToken,
+      student,
+      occurrences,
+      alertLogs,
+      turmaFolderId,
+      anoLetivo,
+    });
+    docId = synced.docId;
+    docUrl = synced.docUrl;
+  }
+
+  const docRes = await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}`, accessToken);
+  const currentDoc = (await docRes.json()) as DocsDocument;
+  const bodyElements = currentDoc.body?.content || [];
+  const lastEl = bodyElements[bodyElements.length - 1];
+  const insertAt = Math.max(1, (lastEl?.endIndex || 2) - 1);
+
+  const cleanResp = responsavelNome.trim() || 'Responsável Legal';
+  const formattedDate = formatDateBr(dataAtendimento || new Date().toISOString().slice(0, 10));
+  const setorLabel = setor ? `Setor de Atendimento: ${setor}\n` : '';
+
+  const titleText = 'TERMO DE CIÊNCIA DE ATENDIMENTO PRESENCIAL\n';
+  const bodyText =
+    `Declaro para os devidos fins que compareci à EEEM Dr. Silva Mello na data abaixo indicada, ` +
+    `tendo tomado ciência formal dos registros disciplinares, orientações pedagógicas e encaminhamentos ` +
+    `referentes ao(à) estudante ${student.nome_completo} (${student.turma} · Turno ${student.turno}).\n` +
+    `Responsável que compareceu: ${cleanResp}\n` +
+    `Data do Atendimento: ${formattedDate}\n` +
+    setorLabel +
+    `\n` +
+    `____________________________________________________________\n` +
+    `Assinatura do(a) Responsável Legal (${cleanResp})\n\n` +
+    `____________________________________________________________\n` +
+    `Assinatura do(a) Profissional / Equipe Escolar\n`;
+
+  const fullBlock = `\n${titleText}${bodyText}`;
+  const titleStart = insertAt + 1;
+  const titleEnd = titleStart + titleText.length;
+  const blockEnd = insertAt + fullBlock.length;
+
+  const navy = { red: 0.11, green: 0.184, blue: 0.341 };
+  const darkText = { red: 0.06, green: 0.09, blue: 0.16 };
+
+  const requests: Array<Record<string, unknown>> = [
+    {
+      insertText: {
+        location: { index: insertAt },
+        text: fullBlock,
+      },
+    },
+    {
+      updateParagraphStyle: {
+        range: { startIndex: titleStart, endIndex: titleEnd },
+        paragraphStyle: {
+          alignment: 'CENTER',
+          spaceAbove: { magnitude: 14, unit: 'PT' },
+          spaceBelow: { magnitude: 6, unit: 'PT' },
+        },
+        fields: 'alignment,spaceAbove,spaceBelow',
+      },
+    },
+    {
+      updateTextStyle: {
+        range: { startIndex: titleStart, endIndex: titleEnd },
+        textStyle: {
+          bold: true,
+          fontSize: { magnitude: 11, unit: 'PT' },
+          foregroundColor: { color: { rgbColor: navy } },
+        },
+        fields: 'bold,fontSize,foregroundColor',
+      },
+    },
+    {
+      updateParagraphStyle: {
+        range: { startIndex: titleEnd, endIndex: blockEnd },
+        paragraphStyle: {
+          alignment: 'START',
+          lineSpacing: 120,
+          spaceAbove: { magnitude: 4, unit: 'PT' },
+          spaceBelow: { magnitude: 4, unit: 'PT' },
+        },
+        fields: 'alignment,lineSpacing,spaceAbove,spaceBelow',
+      },
+    },
+    {
+      updateTextStyle: {
+        range: { startIndex: titleEnd, endIndex: blockEnd },
+        textStyle: {
+          bold: false,
+          fontSize: { magnitude: 10, unit: 'PT' },
+          foregroundColor: { color: { rgbColor: darkText } },
+        },
+        fields: 'bold,fontSize,foregroundColor',
+      },
+    },
+  ];
+
+  await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}:batchUpdate`, accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests }),
+  });
 
   return { docId, docUrl };
 }

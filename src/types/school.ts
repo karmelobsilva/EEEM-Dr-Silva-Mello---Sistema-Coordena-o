@@ -73,7 +73,11 @@ export type CalendarEventCategory =
   | 'RECESSO'
   | 'LETIVO'
   | 'AVALIACAO'
-  | 'REUNIAO';
+  | 'REUNIAO'
+  | 'FEIRA'
+  | 'MOSTRA'
+  | 'CULMINANCIA'
+  | 'OUTROS';
 
 export interface CalendarEvent {
   id: string;
@@ -173,6 +177,7 @@ export interface Occurrence {
   texto_regimento: string;
   relato: string;
   medida_aplicada: string;
+  suspensao_dias?: number;
   responsavel_registro: string;
   created_at: string;
   updated_at: string;
@@ -224,6 +229,8 @@ export interface ConvocacaoRecord {
   numeroConvocacao: number;
   status: ConvocacaoStatus;
   observacoes?: string;
+  concluidoAt?: string;
+  termoCienciaAdicionadoAt?: string;
   encaminhadoConselhoTutelarAt?: string;
   historicoTentativas: ConvocacaoHistoricoTentativa[];
   criadoPor: string;
