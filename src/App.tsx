@@ -39,6 +39,7 @@ import {
   loadSpaceReservations,
   loadSystemAuditLogs,
   loadYearShiftData,
+  moveFileToFolder,
   saveAtrasosJson,
   saveAuditLogsJson,
   saveConvocacoes,
@@ -55,7 +56,7 @@ import {
   syncStudentGoogleDoc,
 } from './lib/google-docs';
 import { computeNextCoveredCycleCount, getCyclicAlertMetrics } from './lib/alerts';
-import { formatDateBr, generateUuid } from './lib/normalizers';
+import { formatDateBr, generateUuid, normalizeTurma } from './lib/normalizers';
 import { LoginScreen } from './components/LoginScreen';
 import { AppShell } from './components/AppShell';
 import { HubHome } from './components/HubHome';
@@ -89,6 +90,7 @@ const ACTION_LABELS_MAP: Record<SystemAuditActionType, string> = {
   ACOMPANHAMENTO_SETORIAL: 'Acompanhamento Setorial',
   PERMISSOES_ANO_LETIVO: 'Permissões / Ano Letivo',
   ALERTA_ENCAMINHAMENTO: 'Alertas e Encaminhamentos',
+  TRANSFERENCIA_ESTUDANTE: 'Transferência de Estudante',
 };
 
 export default function App() {
@@ -540,7 +542,9 @@ export default function App() {
 
   const activeAlertCount = useMemo(() => {
     return currentBundle.students.filter(
-      (s) => getEffectiveAlertCount(s.student_id) >= alertThreshold
+      (s) =>
+        s.status !== 'Transferido' &&
+        getEffectiveAlertCount(s.student_id) >= alertThreshold
     ).length;
   }, [currentBundle.students, getEffectiveAlertCount, alertThreshold]);
 
@@ -652,6 +656,16 @@ export default function App() {
     const bundle = shiftBundles[shiftKey] || currentBundle;
 
     try {
+      const targetStudent = bundle.students.find(
+        (s) => s.student_id === occ.student_id
+      );
+
+      if (!isEdit && targetStudent?.status === 'Transferido') {
+        const msg = `Estudante ${targetStudent.nome_completo} está marcado(a) como Transferido(a) de escola. Novos registros disciplinares estão bloqueados.`;
+        showToast('error', msg);
+        throw new Error(msg);
+      }
+
       const nextOccurrences = isEdit
         ? bundle.occurrences.map((item) =>
             item.occurrence_id === occ.occurrence_id ? occ : item
@@ -661,9 +675,6 @@ export default function App() {
       await saveOccurrencesJson(session.accessToken, shiftIds, nextOccurrences);
 
       let nextStudents = bundle.students;
-      const targetStudent = bundle.students.find(
-        (s) => s.student_id === occ.student_id
-      );
 
       if (targetStudent) {
         const updatedStudent = await syncDocForStudent(
@@ -1538,6 +1549,403 @@ export default function App() {
     }
   };
 
+  const handleInternalTransferStudent = async (params: {
+    student: Student;
+    originTurno: Turno;
+    originTurma: string;
+    destTurno: Turno;
+    destTurma: string;
+  }) => {
+    if (!session || !driveCtx) {
+      throw new Error('Sessão do Google Drive indisponível.');
+    }
+    const { student, originTurno, originTurma, destTurno, destTurma } = params;
+    const normalizedDestTurma = normalizeTurma(destTurma);
+    if (originTurno === destTurno && originTurma === normalizedDestTurma) {
+      throw new Error('Selecione uma turma ou turno de destino diferente da origem.');
+    }
+
+    try {
+      const originKey = `${anoLetivo}_${originTurno}`;
+      const destKey = `${anoLetivo}_${destTurno}`;
+      const originData = await loadYearShiftData(
+        session.accessToken,
+        driveCtx,
+        anoLetivo,
+        originTurno
+      );
+      const destData =
+        originTurno === destTurno
+          ? originData
+          : await loadYearShiftData(
+              session.accessToken,
+              driveCtx,
+              anoLetivo,
+              destTurno
+            );
+
+      const originTurmaFolderId = await ensureTurmaFolder(
+        session.accessToken,
+        originData.shiftIds,
+        originTurma
+      );
+      const destTurmaFolderId = await ensureTurmaFolder(
+        session.accessToken,
+        destData.shiftIds,
+        normalizedDestTurma
+      );
+
+      const expectedDocName = `Ficha Disciplinar - ${student.nome_completo} (${normalizedDestTurma})`;
+      if (student.google_doc_id) {
+        await moveFileToFolder(
+          session.accessToken,
+          student.google_doc_id,
+          destTurmaFolderId,
+          originTurmaFolderId,
+          expectedDocName
+        );
+      }
+
+      const now = new Date().toISOString();
+      const updatedStudentBase: Student = {
+        ...student,
+        turma: normalizedDestTurma,
+        turno: destTurno,
+        updated_at: now,
+      };
+
+      let nextOriginOccurrences = originData.occurrences;
+      let nextOriginAuditLogs = originData.auditLogs;
+      let nextOriginAtrasos = originData.atrasos;
+      let nextDestOccurrences = destData.occurrences;
+      let nextDestAuditLogs = destData.auditLogs;
+      let nextDestAtrasos = destData.atrasos;
+
+      if (originTurno !== destTurno) {
+        const studentOccs = originData.occurrences
+          .filter((o) => o.student_id === student.student_id)
+          .map((o) => ({ ...o, turno: destTurno, updated_at: now }));
+        const studentLogs = originData.auditLogs
+          .filter((l) => l.student_id === student.student_id)
+          .map((l) => ({ ...l, turno: destTurno }));
+        const studentAtrasos = originData.atrasos
+          .filter((a) => a.student_id === student.student_id)
+          .map((a) => ({ ...a, turno: destTurno }));
+
+        nextOriginOccurrences = originData.occurrences.filter(
+          (o) => o.student_id !== student.student_id
+        );
+        nextOriginAuditLogs = originData.auditLogs.filter(
+          (l) => l.student_id !== student.student_id
+        );
+        nextOriginAtrasos = originData.atrasos.filter(
+          (a) => a.student_id !== student.student_id
+        );
+
+        nextDestOccurrences = [...destData.occurrences, ...studentOccs];
+        nextDestAuditLogs = [...destData.auditLogs, ...studentLogs];
+        nextDestAtrasos = [...destData.atrasos, ...studentAtrasos];
+
+        if (studentOccs.length > 0) {
+          await Promise.all([
+            saveOccurrencesJson(
+              session.accessToken,
+              originData.shiftIds,
+              nextOriginOccurrences
+            ),
+            saveOccurrencesJson(
+              session.accessToken,
+              destData.shiftIds,
+              nextDestOccurrences
+            ),
+          ]);
+        }
+        if (studentLogs.length > 0) {
+          await Promise.all([
+            saveAuditLogsJson(
+              session.accessToken,
+              originData.shiftIds,
+              nextOriginAuditLogs
+            ),
+            saveAuditLogsJson(
+              session.accessToken,
+              destData.shiftIds,
+              nextDestAuditLogs
+            ),
+          ]);
+        }
+        if (studentAtrasos.length > 0) {
+          await Promise.all([
+            saveAtrasosJson(
+              session.accessToken,
+              originData.shiftIds,
+              nextOriginAtrasos
+            ),
+            saveAtrasosJson(
+              session.accessToken,
+              destData.shiftIds,
+              nextDestAtrasos
+            ),
+          ]);
+        }
+      }
+
+      const hasConvUpdates = convocacoes.some(
+        (c) =>
+          c.student_id === student.student_id &&
+          (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+          (c.turma !== normalizedDestTurma || c.student_turno !== destTurno)
+      );
+      if (hasConvUpdates) {
+        const nextConvs = convocacoes.map((c) =>
+          c.student_id === student.student_id &&
+          (!c.ano_letivo || c.ano_letivo === anoLetivo)
+            ? {
+                ...c,
+                turma: normalizedDestTurma,
+                student_turno: destTurno,
+                updated_at: now,
+              }
+            : c
+        );
+        await saveConvocacoes(session.accessToken, driveCtx, nextConvs);
+        setConvocacoes(nextConvs);
+      }
+
+      const syncedStudent = await syncDocForStudent(
+        updatedStudentBase,
+        nextDestOccurrences,
+        destTurno,
+        nextDestAuditLogs
+      );
+
+      if (originTurno === destTurno) {
+        const nextStudents = originData.students.map((s) =>
+          s.student_id === syncedStudent.student_id ? syncedStudent : s
+        );
+        await saveStudentsJson(
+          session.accessToken,
+          originData.shiftIds,
+          nextStudents
+        );
+        setShiftBundles((prev) => ({
+          ...prev,
+          [originKey]: { ...originData, students: nextStudents },
+        }));
+      } else {
+        const nextOriginStudents = originData.students.filter(
+          (s) => s.student_id !== syncedStudent.student_id
+        );
+        const nextDestStudents = [...destData.students, syncedStudent];
+        await Promise.all([
+          saveStudentsJson(
+            session.accessToken,
+            originData.shiftIds,
+            nextOriginStudents
+          ),
+          saveStudentsJson(
+            session.accessToken,
+            destData.shiftIds,
+            nextDestStudents
+          ),
+        ]);
+        setShiftBundles((prev) => ({
+          ...prev,
+          [originKey]: {
+            students: nextOriginStudents,
+            occurrences: nextOriginOccurrences,
+            auditLogs: nextOriginAuditLogs,
+            atrasos: nextOriginAtrasos,
+          },
+          [destKey]: {
+            students: nextDestStudents,
+            occurrences: nextDestOccurrences,
+            auditLogs: nextDestAuditLogs,
+            atrasos: nextDestAtrasos,
+          },
+        }));
+      }
+
+      if (dossierStudent?.student_id === syncedStudent.student_id) {
+        setDossierStudent(syncedStudent);
+      }
+
+      await appendSystemAudit({
+        actionType: 'TRANSFERENCIA_ESTUDANTE',
+        description: `Transferência interna de ${originTurno} (${originTurma}) para ${destTurno} (${normalizedDestTurma}) com movimentação física do Google Doc no Drive.`,
+        studentName: syncedStudent.nome_completo,
+        turma: normalizedDestTurma,
+        targetTurno: destTurno,
+      });
+
+      showToast(
+        'success',
+        `${syncedStudent.nome_completo} transferido(a) para ${destTurno} · ${normalizedDestTurma} e Google Doc movido no Drive.`
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleExternalTransferStudent = async (params: {
+    student: Student;
+    originTurno: Turno;
+    originTurma: string;
+    transferDate: string;
+  }) => {
+    if (!session || !driveCtx) {
+      throw new Error('Sessão do Google Drive indisponível.');
+    }
+    const { student, originTurno, originTurma, transferDate } = params;
+
+    try {
+      const shiftKey = `${anoLetivo}_${originTurno}`;
+      const shiftData = await loadYearShiftData(
+        session.accessToken,
+        driveCtx,
+        anoLetivo,
+        originTurno
+      );
+
+      // Mantém a pasta da turma de origem e nunca exclui/move o Google Doc
+      await ensureTurmaFolder(
+        session.accessToken,
+        shiftData.shiftIds,
+        originTurma
+      );
+
+      const now = new Date().toISOString();
+      const updatedStudentBase: Student = {
+        ...student,
+        status: 'Transferido',
+        data_transferencia: transferDate,
+        updated_at: now,
+      };
+
+      // Remove/encerra automaticamente qualquer alerta ativo na Central de Alertas
+      const metrics = getCyclicAlertMetrics(
+        student.student_id,
+        shiftData.occurrences,
+        shiftData.auditLogs,
+        alertThreshold
+      );
+      let nextAuditLogs = shiftData.auditLogs;
+      let autoClosedAlertLog: AlertResetLog | null = null;
+
+      if (metrics.effectiveCount > 0) {
+        autoClosedAlertLog = {
+          reset_id: generateUuid(),
+          student_id: student.student_id,
+          student_name: student.nome_completo,
+          turma: originTurma,
+          turno: originTurno,
+          ano_letivo: anoLetivo,
+          contagem_anterior: metrics.effectiveCount,
+          administrador_responsavel: userDisplayName,
+          justificativa: `Alerta encerrado automaticamente devido à transferência de escola registrada em ${formatDateBr(transferDate)}.`,
+          tipo_encaminhamento: 'Encerramento Automático — Estudante Transferido de Escola',
+          data_atendimento: transferDate,
+          resolvido: true,
+          ciclo_coberto_ate: computeNextCoveredCycleCount(
+            metrics.totalOccurrences,
+            metrics.coveredOccurrences,
+            alertThreshold
+          ),
+          reset_at: now,
+        };
+        nextAuditLogs = [...shiftData.auditLogs, autoClosedAlertLog];
+        await saveAuditLogsJson(
+          session.accessToken,
+          shiftData.shiftIds,
+          nextAuditLogs
+        );
+      }
+
+      // Conclui eventuais convocações abertas para não manter pendências órfãs
+      const hasOpenConvocacoes = convocacoes.some(
+        (c) =>
+          c.student_id === student.student_id &&
+          (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+          c.status !== 'CONCLUIDA' &&
+          c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+      );
+      if (hasOpenConvocacoes) {
+        const nextConvocacoes = convocacoes.map((c) =>
+          c.student_id === student.student_id &&
+          (!c.ano_letivo || c.ano_letivo === anoLetivo) &&
+          c.status !== 'CONCLUIDA' &&
+          c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR'
+            ? {
+                ...c,
+                status: 'CONCLUIDA' as const,
+                concluidoAt: now,
+                updated_at: now,
+              }
+            : c
+        );
+        await saveConvocacoes(session.accessToken, driveCtx, nextConvocacoes);
+        setConvocacoes(nextConvocacoes);
+      }
+
+      const syncedStudent = await syncDocForStudent(
+        updatedStudentBase,
+        shiftData.occurrences,
+        originTurno,
+        nextAuditLogs
+      );
+
+      const nextStudents = shiftData.students.map((s) =>
+        s.student_id === syncedStudent.student_id ? syncedStudent : s
+      );
+      await saveStudentsJson(
+        session.accessToken,
+        shiftData.shiftIds,
+        nextStudents
+      );
+
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: {
+          ...shiftData,
+          students: nextStudents,
+          auditLogs: nextAuditLogs,
+        },
+      }));
+
+      if (dossierStudent?.student_id === syncedStudent.student_id) {
+        setDossierStudent(syncedStudent);
+      }
+
+      await appendSystemAudit({
+        actionType: 'TRANSFERENCIA_ESTUDANTE',
+        description: `Estudante marcado(a) como TRANSFERIDO(A) DE ESCOLA em ${formatDateBr(transferDate)} (${originTurma} · ${originTurno}). Google Doc mantido na pasta de origem com aviso destacado.`,
+        studentName: syncedStudent.nome_completo,
+        turma: originTurma,
+        targetTurno: originTurno,
+      });
+
+      if (autoClosedAlertLog) {
+        await appendSystemAudit({
+          actionType: 'ALERTA_ENCAMINHAMENTO',
+          description: `Alerta encerrado automaticamente por transferência externa em ${formatDateBr(transferDate)}.`,
+          studentName: syncedStudent.nome_completo,
+          turma: originTurma,
+          targetTurno: originTurno,
+          legacyResetId: autoClosedAlertLog.reset_id,
+        });
+      }
+
+      showToast(
+        'success',
+        `Transferência externa de ${syncedStudent.nome_completo} registrada em ${formatDateBr(transferDate)} e Google Doc atualizado na pasta de origem.`
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
   const handleSaveStudent = async (
     student: Student,
     previousStudent?: Student,
@@ -1546,10 +1954,8 @@ export default function App() {
     if (!session || !driveCtx) return;
 
     try {
-      // Caso de transferência de turno (Matutino <-> Integral)
+      // Caso de transferência de turno ou turma via edição manual
       if (previousStudent && previousStudent.turno !== student.turno) {
-        const oldKey = `${anoLetivo}_${previousStudent.turno}`;
-        const newKey = `${anoLetivo}_${student.turno}`;
         const oldData = await loadYearShiftData(
           session.accessToken,
           driveCtx,
@@ -1562,48 +1968,64 @@ export default function App() {
           anoLetivo,
           student.turno
         );
-
-        const nextOldStudents = oldData.students.filter(
-          (s) => s.student_id !== student.student_id
-        );
-        await saveStudentsJson(
-          session.accessToken,
-          oldData.shiftIds,
-          nextOldStudents
-        );
-
-        let finalStudent = student;
-        if (syncDoc) {
-          finalStudent = await syncDocForStudent(
-            student,
-            newData.occurrences,
-            student.turno,
-            newData.auditLogs
+        if (student.google_doc_id) {
+          const oldFolderId = await ensureTurmaFolder(
+            session.accessToken,
+            oldData.shiftIds,
+            previousStudent.turma
+          );
+          const newFolderId = await ensureTurmaFolder(
+            session.accessToken,
+            newData.shiftIds,
+            student.turma
+          );
+          await moveFileToFolder(
+            session.accessToken,
+            student.google_doc_id,
+            newFolderId,
+            oldFolderId,
+            `Ficha Disciplinar - ${student.nome_completo} (${student.turma})`
           );
         }
-        const nextNewStudents = [...newData.students, finalStudent];
+        await handleInternalTransferStudent({
+          student: {
+            ...student,
+            turma: previousStudent.turma,
+            turno: previousStudent.turno,
+          },
+          originTurno: previousStudent.turno,
+          originTurma: previousStudent.turma,
+          destTurno: student.turno,
+          destTurma: student.turma,
+        });
+        // Atualiza eventuais outros campos editados no formulário manual
+        const refreshedNew = await loadYearShiftData(
+          session.accessToken,
+          driveCtx,
+          anoLetivo,
+          student.turno
+        );
+        const mergedStudents = refreshedNew.students.map((s) =>
+          s.student_id === student.student_id
+            ? {
+                ...student,
+                google_doc_id: s.google_doc_id,
+                google_doc_url: s.google_doc_url,
+              }
+            : s
+        );
         await saveStudentsJson(
           session.accessToken,
-          newData.shiftIds,
-          nextNewStudents
+          refreshedNew.shiftIds,
+          mergedStudents
         );
-
         setShiftBundles((prev) => ({
           ...prev,
-          [oldKey]: { ...oldData, students: nextOldStudents },
-          [newKey]: { ...newData, students: nextNewStudents },
+          [`${anoLetivo}_${student.turno}`]: {
+            ...refreshedNew,
+            students: mergedStudents,
+          },
         }));
-        await appendSystemAudit({
-          actionType: 'IMPORTACAO_ESTUDANTES',
-          description: `Estudante transferido de ${previousStudent.turno} (${previousStudent.turma}) para ${student.turno} (${student.turma}).`,
-          studentName: student.nome_completo,
-          turma: student.turma,
-          targetTurno: student.turno,
-        });
-        showToast(
-          'success',
-          `Estudante transferido para o turno ${student.turno} (${student.turma}).`
-        );
         return;
       }
 
@@ -1615,6 +2037,30 @@ export default function App() {
         anoLetivo,
         student.turno
       );
+
+      if (
+        previousStudent &&
+        previousStudent.turma !== student.turma &&
+        student.google_doc_id
+      ) {
+        const oldFolderId = await ensureTurmaFolder(
+          session.accessToken,
+          shiftData.shiftIds,
+          previousStudent.turma
+        );
+        const newFolderId = await ensureTurmaFolder(
+          session.accessToken,
+          shiftData.shiftIds,
+          student.turma
+        );
+        await moveFileToFolder(
+          session.accessToken,
+          student.google_doc_id,
+          newFolderId,
+          oldFolderId,
+          `Ficha Disciplinar - ${student.nome_completo} (${student.turma})`
+        );
+      }
 
       let finalStudent = student;
       if (syncDoc) {
@@ -2049,13 +2495,16 @@ export default function App() {
     date: string,
     observacao?: string
   ): Promise<{ savedCount: number; autoOccurrenceStudents: string[] }> => {
-    if (!session || !driveCtx || targetStudents.length === 0) {
+    const eligibleStudents = targetStudents.filter(
+      (s) => s.status !== 'Transferido'
+    );
+    if (!session || !driveCtx || eligibleStudents.length === 0) {
       return { savedCount: 0, autoOccurrenceStudents: [] };
     }
 
     const byTurno: Record<Turno, Student[]> = {
-      Matutino: targetStudents.filter((s) => s.turno === 'Matutino'),
-      Integral: targetStudents.filter((s) => s.turno === 'Integral'),
+      Matutino: eligibleStudents.filter((s) => s.turno === 'Matutino'),
+      Integral: eligibleStudents.filter((s) => s.turno === 'Integral'),
     };
 
     let totalSavedCount = 0;
@@ -2235,16 +2684,16 @@ export default function App() {
 
     await appendSystemAudit({
       actionType: 'REGISTRO_ATRASO',
-      description: `Registro de atraso em ${formatDateBr(date)} para ${totalSavedCount} estudante(s): ${targetStudents
+      description: `Registro de atraso em ${formatDateBr(date)} para ${totalSavedCount} estudante(s): ${eligibleStudents
         .slice(0, 6)
         .map((s) => s.nome_completo)
-        .join(', ')}${targetStudents.length > 6 ? '...' : ''}.${
+        .join(', ')}${eligibleStudents.length > 6 ? '...' : ''}.${
         autoOccurrenceStudents.length > 0
           ? ` Ocorrência Art. 219 (3 atrasos) gerada para: ${autoOccurrenceStudents.join(', ')}.`
           : ''
       }`,
-      studentName: targetStudents.length === 1 ? targetStudents[0].nome_completo : undefined,
-      turma: targetStudents.length === 1 ? targetStudents[0].turma : undefined,
+      studentName: eligibleStudents.length === 1 ? eligibleStudents[0].nome_completo : undefined,
+      turma: eligibleStudents.length === 1 ? eligibleStudents[0].turma : undefined,
     });
 
     if (autoOccurrenceStudents.length > 0) {
@@ -2774,11 +3223,17 @@ export default function App() {
         <StudentsManagerModule
           anoLetivo={anoLetivo}
           turno={turno}
+          onChangeTurno={handleChangeTurno}
           accessToken={session.accessToken}
           students={currentBundle.students}
+          matutinoStudents={matutinoBundle.students}
+          integralStudents={integralBundle.students}
+          onEnsureBothShiftsLoaded={handleLoadBothShifts}
           userRole={userRole}
           permissions={permissions}
           onSaveStudent={handleSaveStudent}
+          onInternalTransfer={handleInternalTransferStudent}
+          onExternalTransfer={handleExternalTransferStudent}
           onUpdateAcompanhamentos={handleUpdateStudentAcompanhamentos}
           onBatchTagAee={handleBatchTagAee}
           onBatchSaveStudentsJson={handleBatchSaveStudentsJson}

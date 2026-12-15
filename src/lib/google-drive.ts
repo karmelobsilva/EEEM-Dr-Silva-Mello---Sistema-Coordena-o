@@ -367,22 +367,43 @@ export async function listSubfolders(
 export async function moveFileToFolder(
   accessToken: string,
   fileId: string,
-  targetParentId: string
+  targetParentId: string,
+  sourceParentId?: string,
+  newFileName?: string
 ): Promise<void> {
   const metaRes = await driveFetch(
-    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=parents&supportsAllDrives=true`,
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=parents,name&supportsAllDrives=true`,
     accessToken
   );
-  const meta = (await metaRes.json()) as { parents?: string[] };
+  const meta = (await metaRes.json()) as { parents?: string[]; name?: string };
   const currentParents = meta.parents || [];
-  if (currentParents.includes(targetParentId)) return;
+  const parentsToRemove = currentParents.filter((id) => id !== targetParentId);
+  if (
+    parentsToRemove.length === 0 &&
+    currentParents.length === 0 &&
+    sourceParentId &&
+    sourceParentId !== targetParentId
+  ) {
+    parentsToRemove.push(sourceParentId);
+  }
+
+  const needsAdd = !currentParents.includes(targetParentId);
+  const needsRename = Boolean(newFileName && meta.name !== newFileName);
+  if (!needsAdd && parentsToRemove.length === 0 && !needsRename) return;
 
   const params = new URLSearchParams({
-    addParents: targetParentId,
     supportsAllDrives: 'true',
   });
-  if (currentParents.length > 0) {
-    params.set('removeParents', currentParents.join(','));
+  if (needsAdd) {
+    params.set('addParents', targetParentId);
+  }
+  if (parentsToRemove.length > 0) {
+    params.set('removeParents', parentsToRemove.join(','));
+  }
+
+  const bodyPayload: Record<string, string> = {};
+  if (needsRename && newFileName) {
+    bodyPayload.name = newFileName;
   }
 
   await driveFetch(
@@ -391,7 +412,7 @@ export async function moveFileToFolder(
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify(bodyPayload),
     }
   );
 }

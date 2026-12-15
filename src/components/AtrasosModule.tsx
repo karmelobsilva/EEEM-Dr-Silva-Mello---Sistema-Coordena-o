@@ -165,6 +165,8 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
 
   const toggleStudentSelection = (studentId: string) => {
     if (!canRegister) return;
+    const st = students.find((s) => s.student_id === studentId);
+    if (!st || st.status === 'Transferido') return;
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(studentId)) {
@@ -181,6 +183,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const st of filteredStudents) {
+        if (st.status === 'Transferido') continue;
         next.add(st.student_id);
       }
       return next;
@@ -430,11 +433,16 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
               <button
                 type="button"
                 onClick={handleSelectVisible}
-                disabled={filteredStudents.length === 0}
+                disabled={
+                  filteredStudents.filter((s) => s.status !== 'Transferido').length === 0
+                }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 disabled:opacity-50"
               >
                 <CheckSquare className="h-3.5 w-3.5" />
-                <span>Selecionar visíveis ({filteredStudents.length})</span>
+                <span>
+                  Selecionar visíveis (
+                  {filteredStudents.filter((s) => s.status !== 'Transferido').length})
+                </span>
               </button>
               <button
                 type="button"
@@ -482,37 +490,50 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                     st.student_id
                   );
 
+                  const isTransferred = st.status === 'Transferido';
+                  const transferDateBr = st.data_transferencia
+                    ? formatDateBr(st.data_transferencia)
+                    : '';
+
                   return (
                     <div
                       key={st.student_id}
                       role="button"
-                      tabIndex={0}
-                      aria-pressed={isSelected}
-                      onClick={() => toggleStudentSelection(st.student_id)}
+                      tabIndex={isTransferred ? -1 : 0}
+                      aria-pressed={!isTransferred && isSelected}
+                      aria-disabled={isTransferred}
+                      onClick={() => {
+                        if (!isTransferred) toggleStudentSelection(st.student_id);
+                      }}
                       onKeyDown={(e) => {
+                        if (isTransferred) return;
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
                           toggleStudentSelection(st.student_id);
                         }
                       }}
-                      className={`group relative flex cursor-pointer flex-col items-center rounded-xl border-2 p-3 text-center transition-all select-none ${
-                        isSelected
-                          ? 'border-[#1C2F57] bg-[#1C2F57]/5 shadow-md ring-2 ring-[#F08A1D]/50'
+                      className={`group relative flex flex-col items-center rounded-xl border-2 p-3 text-center transition-all select-none ${
+                        isTransferred
+                          ? 'cursor-not-allowed border-red-200 bg-red-50/50 opacity-85'
+                          : isSelected
+                          ? 'cursor-pointer border-[#1C2F57] bg-[#1C2F57]/5 shadow-md ring-2 ring-[#F08A1D]/50'
                           : pendingCount >= 2
-                          ? 'border-amber-300 bg-amber-50/40 hover:border-[#F08A1D]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC]/60 hover:border-[#1C2F57] hover:bg-white'
+                          ? 'cursor-pointer border-amber-300 bg-amber-50/40 hover:border-[#F08A1D]'
+                          : 'cursor-pointer border-[#E2E8F0] bg-[#F8FAFC]/60 hover:border-[#1C2F57] hover:bg-white'
                       }`}
                     >
                       {/* Badge de seleção (canto superior esquerdo) */}
-                      <span
-                        className={`absolute left-2.5 top-2.5 z-10 flex h-6 w-6 items-center justify-center rounded-full border transition-colors ${
-                          isSelected
-                            ? 'border-[#1C2F57] bg-[#1C2F57] text-white'
-                            : 'border-[#CBD5E1] bg-white/90 text-transparent group-hover:border-[#1C2F57]'
-                        }`}
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </span>
+                      {!isTransferred && (
+                        <span
+                          className={`absolute left-2.5 top-2.5 z-10 flex h-6 w-6 items-center justify-center rounded-full border transition-colors ${
+                            isSelected
+                              ? 'border-[#1C2F57] bg-[#1C2F57] text-white'
+                              : 'border-[#CBD5E1] bg-white/90 text-transparent group-hover:border-[#1C2F57]'
+                          }`}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </span>
+                      )}
 
                       <div className="relative mt-1">
                         <DrivePhoto
@@ -523,7 +544,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                           className="h-24 w-20 rounded-xl shadow-xs sm:h-28 sm:w-24"
                           textClassName="font-display text-xl font-bold"
                         />
-                        {pendingCount > 0 && (
+                        {!isTransferred && pendingCount > 0 && (
                           <span
                             className={`absolute -right-2 -top-2 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold shadow-xs tabular-nums ${
                               pendingCount >= 2
@@ -540,18 +561,31 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                         {st.nome_completo}
                       </p>
 
-                      <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
-                        <span className="font-mono text-[10px] text-[#475569] tabular-nums">
-                          {stDelays.length > 0
-                            ? `${stDelays.length} atraso(s)`
-                            : 'Sem atrasos'}
-                        </span>
-                        {alreadyLoggedToday && (
-                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
-                            Já lançado
+                      {isTransferred ? (
+                        <div className="mt-1.5 flex flex-col items-center gap-1">
+                          <span className="rounded-md bg-[#DC2626] px-2 py-0.5 text-[10px] font-bold text-white">
+                            {transferDateBr
+                              ? `TRANSFERIDO EM ${transferDateBr}`
+                              : 'TRANSFERIDO'}
                           </span>
-                        )}
-                      </div>
+                          <span className="text-[10px] font-medium text-[#DC2626]">
+                            Bloqueado para atrasos
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                          <span className="font-mono text-[10px] text-[#475569] tabular-nums">
+                            {stDelays.length > 0
+                              ? `${stDelays.length} atraso(s)`
+                              : 'Sem atrasos'}
+                          </span>
+                          {alreadyLoggedToday && (
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                              Já lançado
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <button
                         type="button"
@@ -642,15 +676,27 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                     {historyStudent.nome_completo}
                   </h3>
                   <p className="text-xs text-slate-200">
-                    {historyStudent.turma} · Ciclo atual:{' '}
-                    <strong className="text-[#F08A1D]">
-                      {
-                        historyStudentDelays.filter(
-                          (d) => !d.convertido_em_ocorrencia_id
-                        ).length
-                      }
-                      /3 atrasos pendentes
-                    </strong>
+                    {historyStudent.turma} ·{' '}
+                    {historyStudent.status === 'Transferido' ? (
+                      <span className="font-bold text-red-300">
+                        Transferido
+                        {historyStudent.data_transferencia
+                          ? ` em ${formatDateBr(historyStudent.data_transferencia)}`
+                          : ''}
+                      </span>
+                    ) : (
+                      <>
+                        Ciclo atual:{' '}
+                        <strong className="text-[#F08A1D]">
+                          {
+                            historyStudentDelays.filter(
+                              (d) => !d.convertido_em_ocorrencia_id
+                            ).length
+                          }
+                          /3 atrasos pendentes
+                        </strong>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>

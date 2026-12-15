@@ -166,6 +166,8 @@ export interface HistoricoAnoAnterior {
   observacoes?: string;
 }
 
+export type StudentStatus = 'Ativo' | 'Transferido';
+
 export interface Student {
   student_id: string;
   id_seges?: string;
@@ -185,6 +187,8 @@ export interface Student {
   historico_2025?: string;
   historico_ano_anterior?: HistoricoAnoAnterior;
   acompanhamentos?: AcompanhamentoSetorial[];
+  status?: StudentStatus;
+  data_transferencia?: string;
   google_doc_id?: string;
   google_doc_url?: string;
   created_at: string;
@@ -296,7 +300,8 @@ export type SystemAuditActionType =
   | 'CONVOCACAO_ATENDIMENTO'
   | 'ACOMPANHAMENTO_SETORIAL'
   | 'PERMISSOES_ANO_LETIVO'
-  | 'ALERTA_ENCAMINHAMENTO';
+  | 'ALERTA_ENCAMINHAMENTO'
+  | 'TRANSFERENCIA_ESTUDANTE';
 
 export interface SystemAuditEntry {
   id: string;

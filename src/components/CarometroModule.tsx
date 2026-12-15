@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Student, Turno, UserPermissions, UserRole } from '../types/school';
 import {
+  formatDateBr,
   normalizeComparableName,
   sanitizeExternalUrl,
   scoreStudentNameMatch,
@@ -656,7 +657,11 @@ export const CarometroModule: React.FC<CarometroModuleProps> = ({
           {filtered.map((student) => {
             const safeDoc = sanitizeExternalUrl(student.google_doc_url);
             const activeCount = getEffectiveAlertCount(student.student_id);
-            const isAlert = activeCount >= alertThreshold;
+            const isTransferred = student.status === 'Transferido';
+            const transferDateBr = student.data_transferencia
+              ? formatDateBr(student.data_transferencia)
+              : '';
+            const isAlert = !isTransferred && activeCount >= alertThreshold;
 
             return (
               <div
@@ -673,12 +678,21 @@ export const CarometroModule: React.FC<CarometroModuleProps> = ({
                       className="h-full w-full rounded-none border-0"
                       textClassName="font-display text-3xl font-bold tracking-tight"
                     />
-                    {isAlert && (
+                    {isTransferred ? (
+                      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-center gap-1 rounded-md bg-[#DC2626] px-2 py-1 text-[10px] font-bold text-white shadow-sm">
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span>
+                          {transferDateBr
+                            ? `TRANSFERIDO EM ${transferDateBr}`
+                            : 'TRANSFERIDO DE ESCOLA'}
+                        </span>
+                      </div>
+                    ) : isAlert ? (
                       <div className="absolute bottom-2 left-2 right-2 flex items-center justify-center gap-1 rounded-md bg-[#DC2626] px-2 py-1 text-[11px] font-bold text-white shadow-sm">
                         <AlertTriangle className="h-3 w-3 shrink-0" />
                         <span>Alerta ({activeCount})</span>
                       </div>
-                    )}
+                    ) : null}
                   </div>
 
                   <div className="p-3.5">

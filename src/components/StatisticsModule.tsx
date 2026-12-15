@@ -182,6 +182,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
   const studentsInAlert = useMemo(() => {
     let totalAlerts = 0;
     for (const st of combinedStudents) {
+      if (st.status === 'Transferido') continue;
       if (filterTurma !== 'TODAS' && st.turma !== filterTurma) continue;
       const metrics = getCyclicAlertMetrics(
         st.student_id,

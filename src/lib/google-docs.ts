@@ -140,7 +140,13 @@ async function verifyOrCreateStudentDoc(
         name?: string;
       };
       if (existing.id && !existing.trashed) {
-        await moveFileToFolder(accessToken, existing.id, turmaFolderId);
+        await moveFileToFolder(
+          accessToken,
+          existing.id,
+          turmaFolderId,
+          undefined,
+          expectedDocName
+        );
         return {
           docId: existing.id,
           docUrl:
@@ -727,12 +733,17 @@ export async function syncStudentGoogleDoc(params: {
     bold?: boolean;
     fontSize?: number;
     color?: { red: number; green: number; blue: number };
+    spaceAbove?: number;
     spaceBelow?: number;
+    alignment?: 'CENTER' | 'START';
+    shadingRgb?: { red: number; green: number; blue: number };
+    borderRgb?: { red: number; green: number; blue: number };
   }
 
   const segments: TextSegment[] = [];
   const navy = { red: 0.11, green: 0.184, blue: 0.341 };
   const amber = { red: 0.85, green: 0.46, blue: 0.02 };
+  const dangerRed = { red: 0.863, green: 0.149, blue: 0.149 };
   const darkText = { red: 0.06, green: 0.09, blue: 0.16 };
   const mutedText = { red: 0.3, green: 0.36, blue: 0.44 };
 
@@ -753,6 +764,27 @@ export async function syncStudentGoogleDoc(params: {
 
   // Cabeçalho duplo (será substituído pela tabela 1x3 sem bordas com logotipos e texto oficial)
   segments.push({ text: '[[CABECALHO_DUPLO]]\n\n', fontSize: 10, color: navy });
+
+  if (student.status === 'Transferido') {
+    const formattedTransferDate = student.data_transferencia
+      ? formatDateBr(student.data_transferencia)
+      : '';
+    const transferBannerText = formattedTransferDate
+      ? `SITUAÇÃO: ESTUDANTE TRANSFERIDO DE ESCOLA EM ${formattedTransferDate}\n`
+      : 'SITUAÇÃO: ESTUDANTE TRANSFERIDO DE ESCOLA\n';
+    segments.push({
+      text: transferBannerText,
+      bold: true,
+      fontSize: 11,
+      color: dangerRed,
+      alignment: 'CENTER',
+      spaceAbove: 6,
+      spaceBelow: 10,
+      shadingRgb: { red: 0.996, green: 0.949, blue: 0.949 },
+      borderRgb: { red: 0.94, green: 0.45, blue: 0.45 },
+    });
+    segments.push({ text: '\n', fontSize: 6, color: darkText });
+  }
 
   // SEÇÃO 1: IDENTIFICAÇÃO DO ESTUDANTE
   pushSectionTitle('1. IDENTIFICAÇÃO DO ESTUDANTE');
@@ -961,6 +993,59 @@ export async function syncStudentGoogleDoc(params: {
         fields: 'bold,fontSize,foregroundColor',
       },
     });
+
+    if (
+      seg.alignment ||
+      seg.spaceAbove !== undefined ||
+      seg.spaceBelow !== undefined ||
+      seg.shadingRgb ||
+      seg.borderRgb
+    ) {
+      const paragraphStyle: Record<string, unknown> = {};
+      const fieldNames: string[] = [];
+
+      if (seg.alignment) {
+        paragraphStyle.alignment = seg.alignment;
+        fieldNames.push('alignment');
+      }
+      if (seg.spaceAbove !== undefined) {
+        paragraphStyle.spaceAbove = { magnitude: seg.spaceAbove, unit: 'PT' };
+        fieldNames.push('spaceAbove');
+      }
+      if (seg.spaceBelow !== undefined) {
+        paragraphStyle.spaceBelow = { magnitude: seg.spaceBelow, unit: 'PT' };
+        fieldNames.push('spaceBelow');
+      }
+      if (seg.shadingRgb) {
+        paragraphStyle.shading = {
+          backgroundColor: { color: { rgbColor: seg.shadingRgb } },
+        };
+        fieldNames.push('shading');
+      }
+      if (seg.borderRgb) {
+        const borderSpec = {
+          color: { color: { rgbColor: seg.borderRgb } },
+          width: { magnitude: 1, unit: 'PT' },
+          padding: { magnitude: 6, unit: 'PT' },
+          dashStyle: 'SOLID',
+        };
+        paragraphStyle.borderTop = borderSpec;
+        paragraphStyle.borderBottom = borderSpec;
+        paragraphStyle.borderLeft = borderSpec;
+        paragraphStyle.borderRight = borderSpec;
+        fieldNames.push('borderTop', 'borderBottom', 'borderLeft', 'borderRight');
+      }
+
+      if (fieldNames.length > 0) {
+        requests.push({
+          updateParagraphStyle: {
+            range: { startIndex: start, endIndex: end },
+            paragraphStyle,
+            fields: fieldNames.join(','),
+          },
+        });
+      }
+    }
   }
 
   await docsFetch(`${DOCS_API}/${encodeURIComponent(docId)}:batchUpdate`, accessToken, {

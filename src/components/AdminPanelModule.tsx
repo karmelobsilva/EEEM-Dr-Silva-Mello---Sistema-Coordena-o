@@ -124,6 +124,11 @@ const ACTION_TYPE_OPTIONS: Array<{
     label: 'Alertas e Encaminhamentos',
     badgeClass: 'bg-red-50 text-[#DC2626] border-red-200',
   },
+  {
+    value: 'TRANSFERENCIA_ESTUDANTE',
+    label: 'Transferência de Estudante',
+    badgeClass: 'bg-rose-50 text-rose-900 border-rose-200',
+  },
 ];
 
 const ACTION_BADGE_MAP: Record<SystemAuditActionType, string> = Object.fromEntries(

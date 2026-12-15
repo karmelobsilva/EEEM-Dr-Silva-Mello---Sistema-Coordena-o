@@ -137,6 +137,7 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
   const alertedStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students
+      .filter((s) => s.status !== 'Transferido')
       .map((s) => {
         const metrics = getCyclicAlertMetrics(
           s.student_id,

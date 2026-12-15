@@ -375,7 +375,11 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
     );
 
   const safeDocUrl = sanitizeExternalUrl(student.google_doc_url);
-  const isAlert = effectiveCount >= alertThreshold;
+  const isTransferred = student.status === 'Transferido';
+  const transferDateBr = student.data_transferencia
+    ? formatDateBr(student.data_transferencia)
+    : '';
+  const isAlert = !isTransferred && effectiveCount >= alertThreshold;
 
   return (
     <div
@@ -452,9 +456,19 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
 
             <div className="flex-1 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-display text-xl font-bold text-[#0F172A]">
-                  {student.nome_completo}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-xl font-bold text-[#0F172A]">
+                    {student.nome_completo}
+                  </h3>
+                  {isTransferred && (
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-red-400 bg-[#DC2626] px-2.5 py-1 text-xs font-bold text-white shadow-xs">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      {transferDateBr
+                        ? `TRANSFERIDO EM ${transferDateBr}`
+                        : 'TRANSFERIDO DE ESCOLA'}
+                    </span>
+                  )}
+                </div>
                 {isAlert && (
                   <span className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-bold text-[#DC2626]">
                     <AlertTriangle className="h-3.5 w-3.5" />
@@ -462,6 +476,18 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                   </span>
                 )}
               </div>
+
+              {isTransferred && (
+                <div
+                  role="status"
+                  className="mt-2.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-[#DC2626]"
+                >
+                  Estudante transferido(a) de escola
+                  {transferDateBr ? ` em ${transferDateBr}` : ''}. O histórico
+                  escolar foi mantido para consulta e novos lançamentos de ocorrências
+                  e atrasos estão bloqueados.
+                </div>
+              )}
 
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#475569]">
                 <span className="font-medium text-[#0F172A]">{student.turno}</span>
@@ -890,7 +916,7 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                   {alertThreshold}
                 </p>
               </div>
-              {onOpenResetAlert && effectiveCount > 0 && (
+              {!isTransferred && onOpenResetAlert && effectiveCount > 0 && (
                 <button
                   type="button"
                   onClick={() => onOpenResetAlert(student)}

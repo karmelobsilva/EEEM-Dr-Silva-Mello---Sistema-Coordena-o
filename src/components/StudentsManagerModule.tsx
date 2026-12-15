@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
   Download,
   Edit3,
@@ -16,6 +18,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserMinus,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -53,11 +56,22 @@ const SETOR_TAG_STYLES: Record<AcompanhamentoSetorial, string> = {
   PEDAGÓGICO: 'border-amber-200 bg-amber-100 text-amber-900',
 };
 
+function getTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+}
+
 interface StudentsManagerModuleProps {
   anoLetivo: string;
   turno: Turno;
+  onChangeTurno: (t: Turno) => void;
   accessToken: string | null;
   students: Student[];
+  matutinoStudents?: Student[];
+  integralStudents?: Student[];
+  onEnsureBothShiftsLoaded?: () => Promise<void>;
   userRole: UserRole;
   permissions: UserPermissions;
   onSaveStudent: (
@@ -65,6 +79,19 @@ interface StudentsManagerModuleProps {
     previousStudent?: Student,
     syncDoc?: boolean
   ) => Promise<void>;
+  onInternalTransfer: (params: {
+    student: Student;
+    originTurno: Turno;
+    originTurma: string;
+    destTurno: Turno;
+    destTurma: string;
+  }) => Promise<void>;
+  onExternalTransfer: (params: {
+    student: Student;
+    originTurno: Turno;
+    originTurma: string;
+    transferDate: string;
+  }) => Promise<void>;
   onUpdateAcompanhamentos: (
     student: Student,
     next: AcompanhamentoSetorial[]
@@ -91,11 +118,17 @@ function sleep(ms: number): Promise<void> {
 export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   anoLetivo,
   turno,
+  onChangeTurno,
   accessToken,
   students,
+  matutinoStudents,
+  integralStudents,
+  onEnsureBothShiftsLoaded,
   userRole,
   permissions,
   onSaveStudent,
+  onInternalTransfer,
+  onExternalTransfer,
   onUpdateAcompanhamentos,
   onBatchTagAee,
   onBatchSaveStudentsJson,
@@ -104,6 +137,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   onOpenDossier,
 }) => {
   const isAdmin = userRole === 'ADMIN';
+  const canManageStudents = isAdmin || permissions.acessarEstudantes;
   const canViewSectors =
     isAdmin ||
     permissions.visualizarAcompanhamentoSetorial ||
@@ -113,11 +147,15 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const aeeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const manualFormRef = useRef<HTMLElement | null>(null);
+
+  // Filtros do Painel 5 (Lista Geral)
   const [search, setSearch] = useState('');
   const [filterTurma, setFilterTurma] = useState('TODAS');
   const [filterSetor, setFilterSetor] = useState<'TODOS' | AcompanhamentoSetorial>('TODOS');
+  const [filterStatus, setFilterStatus] = useState<'TODOS' | 'ATIVO' | 'TRANSFERIDO'>('TODOS');
 
-  // Formulário individual
+  // Painel 2: Formulário individual
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [idSeges, setIdSeges] = useState('');
   const [nomeCompleto, setNomeCompleto] = useState('');
@@ -134,14 +172,48 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   ]);
   const [syncDocOnSave, setSyncDocOnSave] = useState(true);
 
-  // Painel superior dedicado: Estudantes em Acompanhamento
+  // Painel 3: Transferência de Estudantes (Interna & Externa)
+  const [transferTab, setTransferTab] = useState<'INTERNA' | 'EXTERNA'>('INTERNA');
+  const [isLoadingOtherShift, setIsLoadingOtherShift] = useState(false);
+  const requestedBothRef = useRef(false);
+
+  // Estados da Transferência Interna
+  const [internalOriginTurno, setInternalOriginTurno] = useState<Turno>(turno);
+  const [internalOriginTurma, setInternalOriginTurma] = useState('');
+  const [internalStudentId, setInternalStudentId] = useState('');
+  const [internalDestTurno, setInternalDestTurno] = useState<Turno>(turno);
+  const [internalDestTurmaChoice, setInternalDestTurmaChoice] = useState('');
+  const [internalDestTurmaCustom, setInternalDestTurmaCustom] = useState('');
+  const [internalError, setInternalError] = useState<string | null>(null);
+  const [pendingInternalTransfer, setPendingInternalTransfer] = useState<{
+    student: Student;
+    originTurno: Turno;
+    originTurma: string;
+    destTurno: Turno;
+    destTurma: string;
+  } | null>(null);
+
+  // Estados da Transferência Externa (Transferido de Escola)
+  const [externalOriginTurno, setExternalOriginTurno] = useState<Turno>(turno);
+  const [externalOriginTurma, setExternalOriginTurma] = useState('');
+  const [externalStudentId, setExternalStudentId] = useState('');
+  const [externalTransferDate, setExternalTransferDate] = useState(getTodayIso());
+  const [externalError, setExternalError] = useState<string | null>(null);
+  const [pendingExternalTransfer, setPendingExternalTransfer] = useState<{
+    student: Student;
+    originTurno: Turno;
+    originTurma: string;
+    transferDate: string;
+  } | null>(null);
+
+  // Painel 4: Estudantes em Acompanhamento
   const [quickTurma, setQuickTurma] = useState('');
   const [quickStudentId, setQuickStudentId] = useState('');
   const [quickSetor, setQuickSetor] = useState<AcompanhamentoSetorial>('APOIE');
   const [panelFilterSetor, setPanelFilterSetor] = useState<'TODOS' | AcompanhamentoSetorial>('TODOS');
   const [isUpdatingSector, setIsUpdatingSector] = useState(false);
 
-  // Importação em lote para AEE (Modal dedicado)
+  // Modal de Importação AEE (acionado no Painel 1)
   const [showAeeModal, setShowAeeModal] = useState(false);
   const [aeeFileName, setAeeFileName] = useState('');
   const [aeeMatches, setAeeMatches] = useState<Student[]>([]);
@@ -149,7 +221,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   const [aeeImportError, setAeeImportError] = useState<string | null>(null);
   const [isSavingAeeBatch, setIsSavingAeeBatch] = useState(false);
 
-  // Importador em lote (.xlsx / .csv)
+  // Painel 1: Importador em lote (.xlsx / .csv)
   const [importPreview, setImportPreview] = useState<
     Array<Omit<Student, 'student_id' | 'created_at' | 'updated_at'>>
   >([]);
@@ -167,7 +239,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   const pauseRef = useRef(false);
   const abortRef = useRef(false);
 
-  // Confirmações
+  // Confirmações gerais
   const [pendingSave, setPendingSave] = useState<Student | null>(null);
   const [pendingBatchConfirm, setPendingBatchConfirm] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Student | null>(null);
@@ -179,11 +251,144 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     };
   }, []);
 
+  // Garante carregamento das turmas dos dois turnos ao usar o painel de transferência
+  const ensureBothShiftsReady = async () => {
+    if (!onEnsureBothShiftsLoaded || requestedBothRef.current) return;
+    requestedBothRef.current = true;
+    setIsLoadingOtherShift(true);
+    try {
+      await onEnsureBothShiftsLoaded();
+    } finally {
+      setIsLoadingOtherShift(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!canManageStudents) return;
+    if (
+      internalOriginTurno !== turno ||
+      internalDestTurno !== turno ||
+      externalOriginTurno !== turno
+    ) {
+      void ensureBothShiftsReady();
+    }
+  }, [
+    canManageStudents,
+    internalOriginTurno,
+    internalDestTurno,
+    externalOriginTurno,
+    turno,
+  ]);
+
+  const getShiftStudents = (targetTurno: Turno): Student[] => {
+    if (targetTurno === turno) return students;
+    if (targetTurno === 'Matutino') return matutinoStudents || [];
+    return integralStudents || [];
+  };
+
   const turmas = useMemo(() => {
     const set = new Set(students.map((s) => s.turma));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [students]);
 
+  // Dados computados para Transferência Interna
+  const internalOriginStudentsAll = useMemo(
+    () => getShiftStudents(internalOriginTurno),
+    [internalOriginTurno, turno, students, matutinoStudents, integralStudents]
+  );
+
+  const internalOriginTurmas = useMemo(() => {
+    const set = new Set(
+      internalOriginStudentsAll
+        .filter((s) => s.status !== 'Transferido')
+        .map((s) => s.turma)
+    );
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [internalOriginStudentsAll]);
+
+  const effectiveInternalOriginTurma = useMemo(() => {
+    if (internalOriginTurma && internalOriginTurmas.includes(internalOriginTurma)) {
+      return internalOriginTurma;
+    }
+    return internalOriginTurmas[0] || '';
+  }, [internalOriginTurma, internalOriginTurmas]);
+
+  const internalSelectableStudents = useMemo(() => {
+    if (!effectiveInternalOriginTurma) return [];
+    return internalOriginStudentsAll
+      .filter(
+        (s) =>
+          s.turma === effectiveInternalOriginTurma && s.status !== 'Transferido'
+      )
+      .sort((a, b) => a.nome_completo.localeCompare(b.nome_completo, 'pt-BR'));
+  }, [internalOriginStudentsAll, effectiveInternalOriginTurma]);
+
+  const internalDestShiftStudents = useMemo(
+    () => getShiftStudents(internalDestTurno),
+    [internalDestTurno, turno, students, matutinoStudents, integralStudents]
+  );
+
+  const internalDestTurmas = useMemo(() => {
+    const set = new Set(internalDestShiftStudents.map((s) => s.turma));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [internalDestShiftStudents]);
+
+  const effectiveInternalDestTurmaChoice = useMemo(() => {
+    if (internalDestTurmaChoice === '__NOVA__') return '__NOVA__';
+    if (
+      internalDestTurmaChoice &&
+      internalDestTurmas.includes(internalDestTurmaChoice)
+    ) {
+      return internalDestTurmaChoice;
+    }
+    if (internalDestTurmas.length > 0) {
+      const different = internalDestTurmas.find(
+        (t) => !(internalDestTurno === internalOriginTurno && t === effectiveInternalOriginTurma)
+      );
+      return different || internalDestTurmas[0];
+    }
+    return '__NOVA__';
+  }, [
+    internalDestTurmaChoice,
+    internalDestTurmas,
+    internalDestTurno,
+    internalOriginTurno,
+    effectiveInternalOriginTurma,
+  ]);
+
+  // Dados computados para Transferência Externa
+  const externalOriginStudentsAll = useMemo(
+    () => getShiftStudents(externalOriginTurno),
+    [externalOriginTurno, turno, students, matutinoStudents, integralStudents]
+  );
+
+  const externalOriginTurmas = useMemo(() => {
+    const set = new Set(
+      externalOriginStudentsAll
+        .filter((s) => s.status !== 'Transferido')
+        .map((s) => s.turma)
+    );
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [externalOriginStudentsAll]);
+
+  const effectiveExternalOriginTurma = useMemo(() => {
+    if (externalOriginTurma && externalOriginTurmas.includes(externalOriginTurma)) {
+      return externalOriginTurma;
+    }
+    return externalOriginTurmas[0] || '';
+  }, [externalOriginTurma, externalOriginTurmas]);
+
+  const externalSelectableStudents = useMemo(() => {
+    if (!effectiveExternalOriginTurma) return [];
+    return externalOriginStudentsAll
+      .filter(
+        (s) =>
+          s.turma === effectiveExternalOriginTurma && s.status !== 'Transferido'
+      )
+      .sort((a, b) => a.nome_completo.localeCompare(b.nome_completo, 'pt-BR'));
+  }, [externalOriginStudentsAll, effectiveExternalOriginTurma]);
+
+  // Dados do Painel 4 (Acompanhamento)
   const effectiveQuickTurma = useMemo(() => {
     if (quickTurma && turmas.includes(quickTurma)) return quickTurma;
     return turmas[0] || '';
@@ -192,7 +397,9 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
   const quickStudentsInTurma = useMemo(() => {
     if (!effectiveQuickTurma) return [];
     return students
-      .filter((s) => s.turma === effectiveQuickTurma)
+      .filter(
+        (s) => s.turma === effectiveQuickTurma && s.status !== 'Transferido'
+      )
       .sort((a, b) => a.nome_completo.localeCompare(b.nome_completo, 'pt-BR'));
   }, [students, effectiveQuickTurma]);
 
@@ -216,6 +423,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     [students]
   );
 
+  // Dados do Painel 5 (Lista Geral)
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students
@@ -225,6 +433,11 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           ? true
           : (s.acompanhamentos || []).includes(filterSetor)
       )
+      .filter((s) => {
+        if (filterStatus === 'ATIVO') return s.status !== 'Transferido';
+        if (filterStatus === 'TRANSFERIDO') return s.status === 'Transferido';
+        return true;
+      })
       .filter((s) =>
         !q
           ? true
@@ -238,7 +451,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           a.turma.localeCompare(b.turma, 'pt-BR') ||
           a.nome_completo.localeCompare(b.nome_completo, 'pt-BR')
       );
-  }, [students, filterTurma, filterSetor, search]);
+  }, [students, filterTurma, filterSetor, filterStatus, search]);
 
   const resetForm = () => {
     setEditingStudent(null);
@@ -272,7 +485,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
         ? st.contatos
         : [{ nome: '', telefone: '', parentesco: 'Mãe' }]
     );
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    manualFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handlePrepareSave = (e: React.FormEvent) => {
@@ -307,6 +520,8 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
       historico_2025: editingStudent?.historico_2025,
       historico_ano_anterior: editingStudent?.historico_ano_anterior,
       acompanhamentos: editingStudent?.acompanhamentos,
+      status: editingStudent?.status,
+      data_transferencia: editingStudent?.data_transferencia,
       google_doc_id: editingStudent?.google_doc_id,
       google_doc_url: editingStudent?.google_doc_url,
       created_at: editingStudent?.created_at || now,
@@ -314,6 +529,72 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     };
 
     setPendingSave(payload);
+  };
+
+  const handlePrepareInternalTransfer = (e: React.FormEvent) => {
+    e.preventDefault();
+    setInternalError(null);
+
+    const student = internalSelectableStudents.find(
+      (s) => s.student_id === internalStudentId
+    );
+    if (!student) {
+      setInternalError('Selecione um estudante ativo na turma de origem.');
+      return;
+    }
+
+    const rawDestTurma =
+      effectiveInternalDestTurmaChoice === '__NOVA__'
+        ? internalDestTurmaCustom.trim()
+        : effectiveInternalDestTurmaChoice;
+
+    if (!rawDestTurma) {
+      setInternalError('Informe ou selecione a turma de destino.');
+      return;
+    }
+
+    const normalizedDest = normalizeTurma(rawDestTurma);
+    if (
+      internalOriginTurno === internalDestTurno &&
+      student.turma === normalizedDest
+    ) {
+      setInternalError(
+        'O turno e a turma de destino devem ser diferentes da origem.'
+      );
+      return;
+    }
+
+    setPendingInternalTransfer({
+      student,
+      originTurno: internalOriginTurno,
+      originTurma: student.turma,
+      destTurno: internalDestTurno,
+      destTurma: normalizedDest,
+    });
+  };
+
+  const handlePrepareExternalTransfer = (e: React.FormEvent) => {
+    e.preventDefault();
+    setExternalError(null);
+
+    const student = externalSelectableStudents.find(
+      (s) => s.student_id === externalStudentId
+    );
+    if (!student) {
+      setExternalError('Selecione um estudante ativo para registrar transferência.');
+      return;
+    }
+    if (!externalTransferDate) {
+      setExternalError('Informe a data da transferência de escola.');
+      return;
+    }
+
+    setPendingExternalTransfer({
+      student,
+      originTurno: externalOriginTurno,
+      originTurma: student.turma,
+      transferDate: externalTransferDate,
+    });
   };
 
   const handleOpenAeeModal = () => {
@@ -584,6 +865,11 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     setQueueErrors([]);
   };
 
+  const transferredCount = useMemo(
+    () => students.filter((s) => s.status === 'Transferido').length,
+    [students]
+  );
+
   return (
     <div className="space-y-6">
       {/* Cabeçalho da Aba Estudantes */}
@@ -594,16 +880,869 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
               Estudantes — {anoLetivo} ({turno})
             </h1>
             <p className="text-xs text-[#475569]">
-              Cadastro escolar, dossiês individuais e painel sigiloso de acompanhamento setorial (APOIE, AEE, PEDAGÓGICO).
+              Importação em lote, cadastro individual, transferências internas/externas, acompanhamento setorial e lista geral.
             </p>
           </div>
-          <div className="text-xs font-semibold text-[#475569] tabular-nums">
-            Total no turno: <strong className="text-[#1C2F57]">{students.length}</strong> estudante(s)
+          <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-[#475569] tabular-nums">
+            <span>
+              Total no turno: <strong className="text-[#1C2F57]">{students.length}</strong>
+            </span>
+            {transferredCount > 0 && (
+              <span className="rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[#DC2626]">
+                Transferidos: {transferredCount}
+              </span>
+            )}
           </div>
         </div>
       </section>
 
-      {/* Painel Superior Dedicado: Estudantes em Acompanhamento */}
+      {/* PAINEL 1 — Inclusão de Estudantes por Planilha de Dados (inclui Importar Planilha AEE) */}
+      {(canManageStudents || canManageSectors) && (
+        <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-[#F08A1D]/15 p-2.5 text-[#D97706] shrink-0">
+                <FileSpreadsheet className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C2F57]">
+                  1. Inclusão de Estudantes por Planilha de Dados (.xlsx / .csv)
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  {canManageStudents
+                    ? 'Importação em lote para base_estudantes.json, criação de Google Docs em lotes de 5 e marcação de estudantes AEE.'
+                    : 'Importação de planilha AEE para marcação sigilosa dos estudantes cadastrados.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {canManageStudents && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplate}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#F08A1D]" />
+                    <span>Baixar Planilha Modelo (12 Colunas)</span>
+                  </button>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Selecionar Planilha</span>
+                  </button>
+                </>
+              )}
+
+              {canManageSectors && (
+                <button
+                  type="button"
+                  onClick={handleOpenAeeModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Importar Planilha AEE</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {canManageStudents && importError && (
+            <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-[#DC2626]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{importError}</span>
+            </div>
+          )}
+
+          {/* Painel de Progresso de Lotes Google Docs */}
+          {canManageStudents && queueTotal > 0 && (
+            <div className="mt-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  {queueCompleted >= queueTotal && !queueRunning ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <FileText className="h-4 w-4 text-[#1C2F57]" />
+                  )}
+                  <div>
+                    <p className="text-xs font-bold text-[#1C2F57]">
+                      Geração de Google Docs em Lotes — {queueCompleted} de {queueTotal}{' '}
+                      concluídos
+                    </p>
+                    <p className="text-[11px] text-[#475569]">
+                      {queueRunning
+                        ? 'Processando em lotes de 5 alunos com intervalo anti-bloqueio...'
+                        : queuePaused
+                        ? 'Fila pausada pelo operador. Clique em Retomar para continuar.'
+                        : queueErrors.length > 0
+                        ? `Processamento encerrado com ${queueErrors.length} falha(s) registrada(s).`
+                        : 'Todos os documentos do lote foram sincronizados no Google Drive.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {queueCompleted < queueTotal && (
+                    <button
+                      type="button"
+                      onClick={handlePauseResumeQueue}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
+                    >
+                      {queueRunning ? (
+                        <>
+                          <Pause className="h-3.5 w-3.5 text-[#F08A1D]" />
+                          <span>Pausar</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>Retomar</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {!queueRunning && (
+                    <button
+                      type="button"
+                      onClick={handleClearQueue}
+                      className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#475569] hover:bg-slate-100"
+                      title="Fechar painel de progresso"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="h-full bg-[#1C2F57] transition-all duration-300"
+                  style={{
+                    width: `${
+                      queueTotal > 0 ? Math.round((queueCompleted / queueTotal) * 100) : 0
+                    }%`,
+                  }}
+                />
+              </div>
+
+              {queueErrors.length > 0 && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3">
+                  <p className="text-[11px] font-bold text-[#DC2626] mb-1.5">
+                    Log Explícito de Erros ({queueErrors.length})
+                  </p>
+                  <ul className="max-h-32 overflow-y-auto space-y-1 text-[11px] text-red-800">
+                    {queueErrors.map((err, i) => (
+                      <li key={`${err.studentId}-${i}`}>
+                        <strong>{err.studentName}:</strong> {err.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Alerta de Docs Pendentes */}
+          {canManageStudents &&
+            studentsMissingDoc.length > 0 &&
+            !queueRunning &&
+            queueTotal === 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                <span>
+                  Existem <strong>{studentsMissingDoc.length}</strong> estudante(s) neste
+                  turno que ainda não possuem Google Doc criado no Drive (também criado
+                  automaticamente ao abrir a ficha ou registrar ocorrência).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => startBatchQueue(studentsMissingDoc)}
+                  className="rounded-lg bg-[#F08A1D] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#D97706] whitespace-nowrap shrink-0"
+                >
+                  Gerar {studentsMissingDoc.length} Docs Pendentes (Lotes de 5)
+                </button>
+              </div>
+            )}
+
+          {canManageStudents && importPreview.length > 0 && (
+            <div className="mt-5 space-y-4 border-t border-[#E2E8F0] pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-[#0F172A]">
+                    Pré-visualização ({importPreview.length} estudantes · Aba:{' '}
+                    <span className="text-[#1C2F57]">{detectedSheetName}</span>)
+                  </h3>
+                  <p className="text-xs text-[#475569]">
+                    A base JSON é salva imediatamente (&lt; 2s) antes da fila de Docs.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2 text-xs text-[#0F172A]">
+                    <input
+                      type="checkbox"
+                      checked={createDocsOnImport}
+                      onChange={(e) => setCreateDocsOnImport(e.target.checked)}
+                      className="h-4 w-4 accent-[#1C2F57]"
+                    />
+                    <span>Gerar Google Docs em lotes após salvar JSON</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setImportPreview([])}
+                    className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#475569]"
+                  >
+                    Descartar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingBatchConfirm(true)}
+                    className="rounded-lg bg-[#F08A1D] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#D97706]"
+                  >
+                    Confirmar Importação
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-72 overflow-auto rounded-xl border border-[#E2E8F0]">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">ID SEGES</th>
+                      <th className="px-3 py-2 font-semibold">Nome Completo</th>
+                      <th className="px-3 py-2 font-semibold">Turno / Turma</th>
+                      <th className="px-3 py-2 font-semibold">Escolaridade</th>
+                      <th className="px-3 py-2 font-semibold">Nascimento</th>
+                      <th className="px-3 py-2 font-semibold">Filiação</th>
+                      <th className="px-3 py-2 font-semibold">Telefones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E8F0]">
+                    {importPreview.slice(0, 120).map((row, idx) => (
+                      <tr key={idx}>
+                        <td className="px-3 py-2 font-mono text-[11px] text-[#475569]">
+                          {row.id_seges || '—'}
+                        </td>
+                        <td className="px-3 py-2 font-medium text-[#0F172A]">
+                          {row.nome_completo}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          {row.turno} · {row.turma}
+                        </td>
+                        <td className="px-3 py-2 text-[#475569]">
+                          {row.ano_escolaridade || '—'}
+                        </td>
+                        <td className="px-3 py-2 font-mono tabular-nums">
+                          {formatDateBr(row.data_nascimento)}
+                        </td>
+                        <td className="px-3 py-2 text-[#475569]">
+                          {[row.filiacao.mae, row.filiacao.pai]
+                            .filter(Boolean)
+                            .join(' / ') || '—'}
+                        </td>
+                        <td className="px-3 py-2 text-[#475569]">
+                          {row.contatos.map((c) => c.telefone).join(' · ') || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* PAINEL 2 — Inclusão Manual de Estudante */}
+      {canManageStudents && (
+        <section
+          ref={manualFormRef}
+          className="rounded-xl border border-[#E2E8F0] bg-white p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="rounded-lg bg-[#1C2F57]/10 p-2 text-[#1C2F57] shrink-0">
+                <UserPlus className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C2F57]">
+                  {editingStudent
+                    ? `2. Editar Cadastro: ${editingStudent.nome_completo}`
+                    : '2. Inclusão Manual de Estudante'}
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  Cadastro individual de novo estudante e atualização de dados cadastrais no Google Drive.
+                </p>
+              </div>
+            </div>
+            {editingStudent && (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#475569] hover:bg-slate-50"
+              >
+                Cancelar edição
+              </button>
+            )}
+          </div>
+
+          <form onSubmit={handlePrepareSave} className="mt-5 space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  ID SEGES
+                </label>
+                <input
+                  type="text"
+                  value={idSeges}
+                  onChange={(e) => setIdSeges(e.target.value)}
+                  placeholder="Opcional"
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Nome Completo
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={nomeCompleto}
+                  onChange={(e) => setNomeCompleto(e.target.value)}
+                  placeholder="Nome completo do estudante"
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Nascimento
+                </label>
+                <input
+                  type="date"
+                  value={dataNascimento}
+                  onChange={(e) => setDataNascimento(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Turno
+                </label>
+                <select
+                  value={studentTurno}
+                  onChange={(e) => setStudentTurno(e.target.value as Turno)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+                >
+                  <option value="Matutino">Matutino</option>
+                  <option value="Integral">Integral</option>
+                </select>
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Turma
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={turma}
+                  onChange={(e) => setTurma(e.target.value)}
+                  placeholder="Ex.: Turma 01"
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Ano / Escolaridade
+                </label>
+                <input
+                  type="text"
+                  value={anoEscolaridade}
+                  onChange={(e) => setAnoEscolaridade(e.target.value)}
+                  placeholder="Ex.: 1ª Série EM"
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Filiação 1 (Mãe)
+                </label>
+                <input
+                  type="text"
+                  value={mae}
+                  onChange={(e) => setMae(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Filiação 2 (Pai)
+                </label>
+                <input
+                  type="text"
+                  value={pai}
+                  onChange={(e) => setPai(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  URL da Foto (opcional)
+                </label>
+                <input
+                  type="url"
+                  value={fotoUrl}
+                  onChange={(e) => setFotoUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A]">
+                Endereço Unificado
+              </label>
+              <input
+                type="text"
+                value={enderecoUnificado}
+                onChange={(e) => setEnderecoUnificado(e.target.value)}
+                placeholder="Rua, número, bairro, município..."
+                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+
+            {/* Lista Estruturada de Contatos */}
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#1C2F57]">
+                  Contatos Familiares Normalizados
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setContatos((prev) => [
+                      ...prev,
+                      { nome: '', telefone: '', parentesco: 'Responsável' },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1C2F57] hover:underline"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Adicionar contato</span>
+                </button>
+              </div>
+
+              {contatos.map((c, idx) => (
+                <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                  <input
+                    type="text"
+                    value={c.nome}
+                    onChange={(e) => {
+                      const next = [...contatos];
+                      next[idx] = { ...next[idx], nome: e.target.value };
+                      setContatos(next);
+                    }}
+                    placeholder="Nome do responsável"
+                    className="sm:col-span-5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={c.telefone}
+                    onChange={(e) => {
+                      const next = [...contatos];
+                      next[idx] = { ...next[idx], telefone: e.target.value };
+                      setContatos(next);
+                    }}
+                    placeholder="Telefone / WhatsApp"
+                    className="sm:col-span-4 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-mono text-xs"
+                  />
+                  <div className="sm:col-span-3 flex gap-2">
+                    <input
+                      type="text"
+                      value={c.parentesco}
+                      onChange={(e) => {
+                        const next = [...contatos];
+                        next[idx] = { ...next[idx], parentesco: e.target.value };
+                        setContatos(next);
+                      }}
+                      placeholder="Parentesco"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
+                    />
+                    {contatos.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setContatos((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="rounded-lg border border-[#E2E8F0] bg-white px-2 text-[#DC2626] hover:bg-red-50"
+                        aria-label="Remover contato"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="flex items-center gap-2 text-xs text-[#0F172A]">
+                <input
+                  type="checkbox"
+                  checked={syncDocOnSave}
+                  onChange={(e) => setSyncDocOnSave(e.target.checked)}
+                  className="h-4 w-4 accent-[#1C2F57]"
+                />
+                <span>Criar/Atualizar Google Doc individual na pasta da turma</span>
+              </label>
+
+              <button
+                type="submit"
+                className="rounded-lg bg-[#1C2F57] px-5 py-2 text-xs font-semibold text-white hover:bg-[#142240]"
+              >
+                {editingStudent ? 'Salvar Alterações' : 'Cadastrar Estudante'}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* PAINEL 3 — Transferência de Estudantes (Interna & Externa) */}
+      {canManageStudents && (
+        <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+          <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg bg-[#1C2F57] p-2.5 text-white shrink-0">
+                <ArrowRightLeft className="h-5 w-5 text-[#F08A1D]" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C2F57]">
+                  3. Transferência de Estudantes
+                </h2>
+                <p className="text-xs text-[#475569]">
+                  Realize transferências internas (entre turmas/turnos com movimentação do Google Doc) ou registre transferência externa de escola.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTransferTab('INTERNA')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors ${
+                  transferTab === 'INTERNA'
+                    ? 'bg-[#1C2F57] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <span>Transferência Interna (Turma / Turno)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTransferTab('EXTERNA')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors ${
+                  transferTab === 'EXTERNA'
+                    ? 'bg-[#DC2626] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <UserMinus className="h-3.5 w-3.5" />
+                <span>Transferido de Escola</span>
+              </button>
+            </div>
+          </div>
+
+          {transferTab === 'INTERNA' ? (
+            <form onSubmit={handlePrepareInternalTransfer} className="space-y-4">
+              {internalError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-[#DC2626]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{internalError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    1. Turno Origem
+                  </label>
+                  <select
+                    value={internalOriginTurno}
+                    onChange={(e) => {
+                      setInternalOriginTurno(e.target.value as Turno);
+                      setInternalOriginTurma('');
+                      setInternalStudentId('');
+                      setInternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57]"
+                  >
+                    <option value="Matutino">Matutino</option>
+                    <option value="Integral">Integral</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    2. Turma Origem
+                  </label>
+                  <select
+                    value={effectiveInternalOriginTurma}
+                    onChange={(e) => {
+                      setInternalOriginTurma(e.target.value);
+                      setInternalStudentId('');
+                      setInternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+                  >
+                    {internalOriginTurmas.length === 0 && (
+                      <option value="">
+                        {isLoadingOtherShift ? 'Carregando...' : 'Sem turmas'}
+                      </option>
+                    )}
+                    {internalOriginTurmas.map((tm) => (
+                      <option key={tm} value={tm}>
+                        {tm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    3. Estudante
+                  </label>
+                  <select
+                    required
+                    value={internalStudentId}
+                    onChange={(e) => {
+                      setInternalStudentId(e.target.value);
+                      setInternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A]"
+                  >
+                    <option value="">
+                      Selecione ({internalSelectableStudents.length} ativos)...
+                    </option>
+                    {internalSelectableStudents.map((st) => (
+                      <option key={st.student_id} value={st.student_id}>
+                        {st.nome_completo}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    4. Turno Destino
+                  </label>
+                  <select
+                    value={internalDestTurno}
+                    onChange={(e) => {
+                      setInternalDestTurno(e.target.value as Turno);
+                      setInternalDestTurmaChoice('');
+                      setInternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57]"
+                  >
+                    <option value="Matutino">Matutino</option>
+                    <option value="Integral">Integral</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    5. Turma Destino
+                  </label>
+                  <select
+                    value={effectiveInternalDestTurmaChoice}
+                    onChange={(e) => {
+                      setInternalDestTurmaChoice(e.target.value);
+                      setInternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+                  >
+                    {internalDestTurmas.map((tm) => (
+                      <option key={tm} value={tm}>
+                        {tm}
+                      </option>
+                    ))}
+                    <option value="__NOVA__">+ Digitar nova turma...</option>
+                  </select>
+                  {effectiveInternalDestTurmaChoice === '__NOVA__' && (
+                    <input
+                      type="text"
+                      required
+                      value={internalDestTurmaCustom}
+                      onChange={(e) => setInternalDestTurmaCustom(e.target.value)}
+                      placeholder="Ex.: Turma 06"
+                      className="mt-2 w-full rounded-lg border border-[#1C2F57]/40 bg-white px-3 py-2 text-xs text-[#0F172A]"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+                <p className="text-xs text-[#475569]">
+                  Atualiza <span className="font-mono">base_estudantes.json</span>, preserva todo o histórico de ocorrências/atrasos entre turnos e move o Google Doc do estudante da pasta de origem para a pasta da turma de destino no Google Drive.
+                </p>
+                <button
+                  type="submit"
+                  disabled={!internalStudentId || isLoadingOtherShift}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <ArrowRightLeft className="h-3.5 w-3.5 text-[#F08A1D]" />
+                  <span>Confirmar Transferência Interna</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handlePrepareExternalTransfer} className="space-y-4">
+              {externalError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-[#DC2626]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{externalError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    1. Turno
+                  </label>
+                  <select
+                    value={externalOriginTurno}
+                    onChange={(e) => {
+                      setExternalOriginTurno(e.target.value as Turno);
+                      setExternalOriginTurma('');
+                      setExternalStudentId('');
+                      setExternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57]"
+                  >
+                    <option value="Matutino">Matutino</option>
+                    <option value="Integral">Integral</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    2. Turma de Origem
+                  </label>
+                  <select
+                    value={effectiveExternalOriginTurma}
+                    onChange={(e) => {
+                      setExternalOriginTurma(e.target.value);
+                      setExternalStudentId('');
+                      setExternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+                  >
+                    {externalOriginTurmas.length === 0 && (
+                      <option value="">
+                        {isLoadingOtherShift ? 'Carregando...' : 'Sem turmas'}
+                      </option>
+                    )}
+                    {externalOriginTurmas.map((tm) => (
+                      <option key={tm} value={tm}>
+                        {tm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    3. Estudante
+                  </label>
+                  <select
+                    required
+                    value={externalStudentId}
+                    onChange={(e) => {
+                      setExternalStudentId(e.target.value);
+                      setExternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A]"
+                  >
+                    <option value="">
+                      Selecione ({externalSelectableStudents.length} ativos)...
+                    </option>
+                    {externalSelectableStudents.map((st) => (
+                      <option key={st.student_id} value={st.student_id}>
+                        {st.nome_completo}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    4. Data da Transferência
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={externalTransferDate}
+                    onChange={(e) => {
+                      setExternalTransferDate(e.target.value);
+                      setExternalError(null);
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 font-mono text-xs text-[#0F172A]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/60 px-4 py-3">
+                <div className="text-xs text-[#7F1D1D] space-y-1">
+                  <p className="font-bold flex items-center gap-1.5 text-[#DC2626]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>Efeitos automáticos da transferência externa:</span>
+                  </p>
+                  <p>
+                    1) Mantém o Google Doc na pasta da turma de origem e insere aviso destacado com a data. · 2) Exibe tag vermelha na Ficha Individual e bloqueia novos atrasos e ocorrências. · 3) Encerra automaticamente eventuais alertas ativos na Central de Alertas.
+                  </p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={!externalStudentId || !externalTransferDate || isLoadingOtherShift}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#DC2626] px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <UserMinus className="h-3.5 w-3.5" />
+                  <span>Registrar Transferido de Escola</span>
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* PAINEL 4 — Registro de Acompanhamento dos Estudantes (APOIE, AEE, PEDAGÓGICO) */}
       {canViewSectors && (
         <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
           <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 lg:flex-row lg:items-center lg:justify-between">
@@ -613,7 +1752,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
               </div>
               <div>
                 <h2 className="font-display text-base font-bold text-[#1C2F57]">
-                  Estudantes em Acompanhamento ({accompaniedStudents.length})
+                  4. Registro de Acompanhamento dos Estudantes ({accompaniedStudents.length})
                 </h2>
                 <p className="text-xs text-[#475569]">
                   Gerenciamento centralizado e sigiloso por setor (uso exclusivo do sistema — nunca exportado ao Google Docs).
@@ -642,17 +1781,6 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                   </button>
                 );
               })}
-
-              {canManageSectors && (
-                <button
-                  type="button"
-                  onClick={handleOpenAeeModal}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-purple-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-800 whitespace-nowrap shrink-0"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Importar Planilha AEE</span>
-                </button>
-              )}
             </div>
           </div>
 
@@ -663,7 +1791,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                 e.preventDefault();
                 if (!quickStudentId) return;
                 const target = students.find((st) => st.student_id === quickStudentId);
-                if (!target) return;
+                if (!target || target.status === 'Transferido') return;
                 const current = target.acompanhamentos || [];
                 if (current.includes(quickSetor)) return;
                 setIsUpdatingSector(true);
@@ -708,7 +1836,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                   className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A]"
                 >
                   <option value="">
-                    Selecione ({quickStudentsInTurma.length} na turma)...
+                    Selecione ({quickStudentsInTurma.length} ativos na turma)...
                   </option>
                   {quickStudentsInTurma.map((st) => (
                     <option key={st.student_id} value={st.student_id}>
@@ -757,6 +1885,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
               {accompaniedStudents.map((st) => {
                 const setores = st.acompanhamentos || [];
+                const isTransferred = st.status === 'Transferido';
                 return (
                   <div
                     key={st.student_id}
@@ -780,6 +1909,11 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                       </div>
                       <p className="text-[11px] text-[#475569]">
                         {st.turma} · {st.turno}
+                        {isTransferred && (
+                          <span className="ml-1.5 rounded bg-[#DC2626] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                            TRANSFERIDO
+                          </span>
+                        )}
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {setores.map((sec) => (
@@ -851,522 +1985,12 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
         </section>
       )}
 
-      {/* Importação em Lote (.xlsx / .csv) - Apenas Admin */}
-      {isAdmin && (
+      {/* PAINEL 5 — Lista Geral de Todos os Estudantes Cadastrados */}
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="rounded-lg bg-[#F08A1D]/15 p-2.5 text-[#D97706] shrink-0">
-              <FileSpreadsheet className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-bold text-[#1C2F57]">
-                Importação em Lote via Planilha SEGES (.xlsx / .csv)
-              </h2>
-              <p className="text-xs text-[#475569]">
-                Etapa 1: gravação instantânea em{' '}
-                <span className="font-mono">base_estudantes.json</span> · Etapa 2:
-                criação de Google Docs em lotes seguros de 5 estudantes com pausa e
-                retomada.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <Download className="h-3.5 w-3.5 text-[#F08A1D]" />
-              <span>Baixar Planilha Modelo (12 Colunas)</span>
-            </button>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap shrink-0"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <span>Selecionar Planilha</span>
-            </button>
-          </div>
-        </div>
-
-        {importError && (
-          <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-[#DC2626]">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{importError}</span>
-          </div>
-        )}
-
-        {/* Painel de Progresso de Lotes Google Docs */}
-        {queueTotal > 0 && (
-          <div className="mt-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                {queueCompleted >= queueTotal && !queueRunning ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                ) : (
-                  <FileText className="h-4 w-4 text-[#1C2F57]" />
-                )}
-                <div>
-                  <p className="text-xs font-bold text-[#1C2F57]">
-                    Geração de Google Docs em Lotes — {queueCompleted} de {queueTotal}{' '}
-                    concluídos
-                  </p>
-                  <p className="text-[11px] text-[#475569]">
-                    {queueRunning
-                      ? 'Processando em lotes de 5 alunos com intervalo anti-bloqueio...'
-                      : queuePaused
-                      ? 'Fila pausada pelo operador. Clique em Retomar para continuar.'
-                      : queueErrors.length > 0
-                      ? `Processamento encerrado com ${queueErrors.length} falha(s) registrada(s).`
-                      : 'Todos os documentos do lote foram sincronizados no Google Drive.'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {queueCompleted < queueTotal && (
-                  <button
-                    type="button"
-                    onClick={handlePauseResumeQueue}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
-                  >
-                    {queueRunning ? (
-                      <>
-                        <Pause className="h-3.5 w-3.5 text-[#F08A1D]" />
-                        <span>Pausar</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="h-3.5 w-3.5 text-emerald-600" />
-                        <span>Retomar</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                {!queueRunning && (
-                  <button
-                    type="button"
-                    onClick={handleClearQueue}
-                    className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#475569] hover:bg-slate-100"
-                    title="Fechar painel de progresso"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
-              <div
-                className="h-full bg-[#1C2F57] transition-all duration-300"
-                style={{
-                  width: `${
-                    queueTotal > 0 ? Math.round((queueCompleted / queueTotal) * 100) : 0
-                  }%`,
-                }}
-              />
-            </div>
-
-            {queueErrors.length > 0 && (
-              <div className="rounded-lg border border-red-200 bg-red-50 p-3">
-                <p className="text-[11px] font-bold text-[#DC2626] mb-1.5">
-                  Log Explícito de Erros ({queueErrors.length})
-                </p>
-                <ul className="max-h-32 overflow-y-auto space-y-1 text-[11px] text-red-800">
-                  {queueErrors.map((err, i) => (
-                    <li key={`${err.studentId}-${i}`}>
-                      <strong>{err.studentName}:</strong> {err.error}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Alerta de Docs Pendentes */}
-        {studentsMissingDoc.length > 0 && !queueRunning && queueTotal === 0 && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-            <span>
-              Existem <strong>{studentsMissingDoc.length}</strong> estudante(s) neste
-              turno que ainda não possuem Google Doc criado no Drive (também criado
-              automaticamente ao abrir a ficha ou registrar ocorrência).
-            </span>
-            <button
-              type="button"
-              onClick={() => startBatchQueue(studentsMissingDoc)}
-              className="rounded-lg bg-[#F08A1D] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#D97706] whitespace-nowrap shrink-0"
-            >
-              Gerar {studentsMissingDoc.length} Docs Pendentes (Lotes de 5)
-            </button>
-          </div>
-        )}
-
-        {importPreview.length > 0 && (
-          <div className="mt-5 space-y-4 border-t border-[#E2E8F0] pt-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-[#0F172A]">
-                  Pré-visualização ({importPreview.length} estudantes · Aba:{' '}
-                  <span className="text-[#1C2F57]">{detectedSheetName}</span>)
-                </h2>
-                <p className="text-xs text-[#475569]">
-                  A base JSON é salva imediatamente (&lt; 2s) antes da fila de Docs.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4">
-                <label className="flex items-center gap-2 text-xs text-[#0F172A]">
-                  <input
-                    type="checkbox"
-                    checked={createDocsOnImport}
-                    onChange={(e) => setCreateDocsOnImport(e.target.checked)}
-                    className="h-4 w-4 accent-[#1C2F57]"
-                  />
-                  <span>Gerar Google Docs em lotes após salvar JSON</span>
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() => setImportPreview([])}
-                  className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#475569]"
-                >
-                  Descartar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPendingBatchConfirm(true)}
-                  className="rounded-lg bg-[#F08A1D] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#D97706]"
-                >
-                  Confirmar Importação
-                </button>
-              </div>
-            </div>
-
-            <div className="max-h-72 overflow-auto rounded-xl border border-[#E2E8F0]">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
-                  <tr>
-                    <th className="px-3 py-2 font-semibold">ID SEGES</th>
-                    <th className="px-3 py-2 font-semibold">Nome Completo</th>
-                    <th className="px-3 py-2 font-semibold">Turno / Turma</th>
-                    <th className="px-3 py-2 font-semibold">Escolaridade</th>
-                    <th className="px-3 py-2 font-semibold">Nascimento</th>
-                    <th className="px-3 py-2 font-semibold">Filiação</th>
-                    <th className="px-3 py-2 font-semibold">Telefones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E2E8F0]">
-                  {importPreview.slice(0, 120).map((row, idx) => (
-                    <tr key={idx}>
-                      <td className="px-3 py-2 font-mono text-[11px] text-[#475569]">
-                        {row.id_seges || '—'}
-                      </td>
-                      <td className="px-3 py-2 font-medium text-[#0F172A]">
-                        {row.nome_completo}
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        {row.turno} · {row.turma}
-                      </td>
-                      <td className="px-3 py-2 text-[#475569]">
-                        {row.ano_escolaridade || '—'}
-                      </td>
-                      <td className="px-3 py-2 font-mono tabular-nums">
-                        {formatDateBr(row.data_nascimento)}
-                      </td>
-                      <td className="px-3 py-2 text-[#475569]">
-                        {[row.filiacao.mae, row.filiacao.pai]
-                          .filter(Boolean)
-                          .join(' / ') || '—'}
-                      </td>
-                      <td className="px-3 py-2 text-[#475569]">
-                        {row.contatos.map((c) => c.telefone).join(' · ') || '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </section>
-      )}
-
-      {/* Cadastro Individual / Edição / Transferência - Apenas Admin */}
-      {isAdmin && (
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4">
-          <div className="flex items-center gap-2.5">
-            <UserPlus className="h-5 w-5 text-[#1C2F57]" />
-            <div>
-              <h2 className="font-display text-base font-bold text-[#1C2F57]">
-                {editingStudent
-                  ? `Editar / Transferir Estudante: ${editingStudent.nome_completo}`
-                  : 'Inclusão Individual de Estudante'}
-              </h2>
-              <p className="text-xs text-[#475569]">
-                Alterar turma ou turno move automaticamente a ficha do estudante no
-                Google Drive.
-              </p>
-            </div>
-          </div>
-          {editingStudent && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#475569]"
-            >
-              Cancelar edição
-            </button>
-          )}
-        </div>
-
-        <form onSubmit={handlePrepareSave} className="mt-5 space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                ID SEGES
-              </label>
-              <input
-                type="text"
-                value={idSeges}
-                onChange={(e) => setIdSeges(e.target.value)}
-                placeholder="Opcional"
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
-              />
-            </div>
-
-            <div className="md:col-span-4">
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Nome Completo
-              </label>
-              <input
-                type="text"
-                required
-                value={nomeCompleto}
-                onChange={(e) => setNomeCompleto(e.target.value)}
-                placeholder="Nome completo do estudante"
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Nascimento
-              </label>
-              <input
-                type="date"
-                value={dataNascimento}
-                onChange={(e) => setDataNascimento(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Turno
-              </label>
-              <select
-                value={studentTurno}
-                onChange={(e) => setStudentTurno(e.target.value as Turno)}
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
-              >
-                <option value="Matutino">Matutino</option>
-                <option value="Integral">Integral</option>
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Turma
-              </label>
-              <input
-                type="text"
-                required
-                value={turma}
-                onChange={(e) => setTurma(e.target.value)}
-                placeholder="Ex.: Turma 01"
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Ano / Escolaridade
-              </label>
-              <input
-                type="text"
-                value={anoEscolaridade}
-                onChange={(e) => setAnoEscolaridade(e.target.value)}
-                placeholder="Ex.: 1ª Série EM"
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Filiação 1 (Mãe)
-              </label>
-              <input
-                type="text"
-                value={mae}
-                onChange={(e) => setMae(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                Filiação 2 (Pai)
-              </label>
-              <input
-                type="text"
-                value={pai}
-                onChange={(e) => setPai(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#0F172A]">
-                URL da Foto (opcional)
-              </label>
-              <input
-                type="url"
-                value={fotoUrl}
-                onChange={(e) => setFotoUrl(e.target.value)}
-                placeholder="https://..."
-                className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#0F172A]">
-              Endereço Unificado
-            </label>
-            <input
-              type="text"
-              value={enderecoUnificado}
-              onChange={(e) => setEnderecoUnificado(e.target.value)}
-              placeholder="Rua, número, bairro, município..."
-              className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
-            />
-          </div>
-
-          {/* Lista Estruturada de Contatos */}
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#1C2F57]">
-                Contatos Familiares Normalizados
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setContatos((prev) => [
-                    ...prev,
-                    { nome: '', telefone: '', parentesco: 'Responsável' },
-                  ])
-                }
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#1C2F57] hover:underline"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Adicionar contato</span>
-              </button>
-            </div>
-
-            {contatos.map((c, idx) => (
-              <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                <input
-                  type="text"
-                  value={c.nome}
-                  onChange={(e) => {
-                    const next = [...contatos];
-                    next[idx] = { ...next[idx], nome: e.target.value };
-                    setContatos(next);
-                  }}
-                  placeholder="Nome do responsável"
-                  className="sm:col-span-5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
-                />
-                <input
-                  type="text"
-                  value={c.telefone}
-                  onChange={(e) => {
-                    const next = [...contatos];
-                    next[idx] = { ...next[idx], telefone: e.target.value };
-                    setContatos(next);
-                  }}
-                  placeholder="Telefone / WhatsApp"
-                  className="sm:col-span-4 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-mono text-xs"
-                />
-                <div className="sm:col-span-3 flex gap-2">
-                  <input
-                    type="text"
-                    value={c.parentesco}
-                    onChange={(e) => {
-                      const next = [...contatos];
-                      next[idx] = { ...next[idx], parentesco: e.target.value };
-                      setContatos(next);
-                    }}
-                    placeholder="Parentesco"
-                    className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
-                  />
-                  {contatos.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setContatos((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="rounded-lg border border-[#E2E8F0] bg-white px-2 text-[#DC2626] hover:bg-red-50"
-                      aria-label="Remover contato"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label className="flex items-center gap-2 text-xs text-[#0F172A]">
-              <input
-                type="checkbox"
-                checked={syncDocOnSave}
-                onChange={(e) => setSyncDocOnSave(e.target.checked)}
-                className="h-4 w-4 accent-[#1C2F57]"
-              />
-              <span>Criar/Atualizar Google Doc individual na pasta da turma</span>
-            </label>
-
-            <button
-              type="submit"
-              className="rounded-lg bg-[#1C2F57] px-5 py-2 text-xs font-semibold text-white hover:bg-[#142240]"
-            >
-              {editingStudent ? 'Salvar Alterações' : 'Cadastrar Estudante'}
-            </button>
-          </div>
-        </form>
-      </section>
-      )}
-
-      {/* Lista de Estudantes */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
-        <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-base font-bold text-[#0F172A]">
-              Estudantes Cadastrados ({filteredStudents.length})
+              5. Lista Geral de Estudantes Cadastrados ({filteredStudents.length})
             </h2>
             <p className="text-xs text-[#475569]">
               Ano Letivo {anoLetivo} · Turno {turno}
@@ -1374,6 +1998,41 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
+              {(['Matutino', 'Integral'] as Turno[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => {
+                    setFilterTurma('TODAS');
+                    onChangeTurno(t);
+                  }}
+                  className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    turno === t
+                      ? 'bg-[#1C2F57] text-white'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={filterStatus}
+              onChange={(e) =>
+                setFilterStatus(
+                  e.target.value as 'TODOS' | 'ATIVO' | 'TRANSFERIDO'
+                )
+              }
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A]"
+              aria-label="Filtrar por situação cadastral"
+            >
+              <option value="TODOS">Todos os status</option>
+              <option value="ATIVO">Somente Ativos</option>
+              <option value="TRANSFERIDO">Somente Transferidos</option>
+            </select>
+
             {canViewSectors && (
               <select
                 value={filterSetor}
@@ -1411,7 +2070,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar por nome, SEGES ou mãe..."
-                className="w-60 rounded-lg border border-[#E2E8F0] pl-8 pr-3 py-1.5 text-xs"
+                className="w-56 rounded-lg border border-[#E2E8F0] pl-8 pr-3 py-1.5 text-xs"
               />
             </div>
           </div>
@@ -1440,8 +2099,20 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                 {filteredStudents.map((st) => {
                   const safeDoc = sanitizeExternalUrl(st.google_doc_url);
                   const activeSectors = st.acompanhamentos || [];
+                  const isTransferred = st.status === 'Transferido';
+                  const transferDateBr = st.data_transferencia
+                    ? formatDateBr(st.data_transferencia)
+                    : '';
+
                   return (
-                    <tr key={st.student_id} className="hover:bg-slate-50/70">
+                    <tr
+                      key={st.student_id}
+                      className={
+                        isTransferred
+                          ? 'bg-red-50/35 hover:bg-red-50/60'
+                          : 'hover:bg-slate-50/70'
+                      }
+                    >
                       <td className="px-3.5 py-3">
                         <div className="flex items-center gap-2.5">
                           <DrivePhoto
@@ -1453,9 +2124,18 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                             textClassName="text-[11px] font-bold"
                           />
                           <div>
-                            <p className="font-semibold text-[#0F172A]">
-                              {st.nome_completo}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-semibold text-[#0F172A]">
+                                {st.nome_completo}
+                              </p>
+                              {isTransferred && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-[#DC2626] px-2 py-0.5 text-[10px] font-bold text-white">
+                                  {transferDateBr
+                                    ? `TRANSFERIDO EM ${transferDateBr}`
+                                    : 'TRANSFERIDO DE ESCOLA'}
+                                </span>
+                              )}
+                            </div>
                             <p className="font-mono text-[10px] text-[#475569]">
                               {st.id_seges
                                 ? `SEGES: ${st.id_seges} · Nasc.: ${formatDateBr(
@@ -1524,25 +2204,25 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                               <FileText className="h-3.5 w-3.5" />
                             </button>
                           )}
+                          {canManageStudents && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(st)}
+                              title="Editar cadastro"
+                              className="rounded-md border border-[#E2E8F0] p-1.5 text-[#475569] hover:bg-slate-100"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {isAdmin && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleStartEdit(st)}
-                                title="Editar / Transferir"
-                                className="rounded-md border border-[#E2E8F0] p-1.5 text-[#475569] hover:bg-slate-100"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setPendingDelete(st)}
-                                title="Remover estudante"
-                                className="rounded-md border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDelete(st)}
+                              title="Remover estudante"
+                              className="rounded-md border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           )}
                         </div>
                       </td>
@@ -1555,11 +2235,12 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
         )}
       </section>
 
+      {/* Confirmação de Cadastro / Edição */}
       <ConfirmDialog
         open={Boolean(pendingSave)}
         title={
           editingStudent
-            ? 'Confirmar atualização / transferência de estudante?'
+            ? 'Confirmar atualização de cadastro do estudante?'
             : 'Confirmar inclusão de estudante no Google Drive?'
         }
         description="O cadastro normalizado será gravado em base_estudantes.json no turno selecionado."
@@ -1594,6 +2275,85 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
         }}
       />
 
+      {/* Confirmação de Transferência Interna */}
+      <ConfirmDialog
+        open={Boolean(pendingInternalTransfer)}
+        title="Confirmar transferência interna de estudante?"
+        description="O estudante será atualizado no JSON e seu arquivo Google Doc será movido fisicamente no Google Drive para a pasta da turma de destino."
+        details={
+          pendingInternalTransfer
+            ? [
+                `Estudante: ${pendingInternalTransfer.student.nome_completo}`,
+                `Origem: ${pendingInternalTransfer.originTurno} · ${pendingInternalTransfer.originTurma}`,
+                `Destino: ${pendingInternalTransfer.destTurno} · ${pendingInternalTransfer.destTurma}`,
+              ]
+            : undefined
+        }
+        confirmLabel="Transferir e Mover Doc"
+        isProcessing={isProcessing}
+        onCancel={() => setPendingInternalTransfer(null)}
+        onConfirm={async () => {
+          if (!pendingInternalTransfer) return;
+          setIsProcessing(true);
+          setInternalError(null);
+          try {
+            await onInternalTransfer(pendingInternalTransfer);
+            setPendingInternalTransfer(null);
+            setInternalStudentId('');
+            setInternalDestTurmaCustom('');
+          } catch (err) {
+            setInternalError(
+              err instanceof Error
+                ? err.message
+                : 'Falha ao executar transferência interna.'
+            );
+            setPendingInternalTransfer(null);
+          } finally {
+            setIsProcessing(false);
+          }
+        }}
+      />
+
+      {/* Confirmação de Transferência Externa */}
+      <ConfirmDialog
+        open={Boolean(pendingExternalTransfer)}
+        variant="danger"
+        title="Confirmar transferência externa (Transferido de Escola)?"
+        description="O Google Doc permanecerá na pasta de origem com aviso destacado. O estudante receberá tag vermelha, ficará bloqueado para novos atrasos e ocorrências, e eventuais alertas ativos serão encerrados."
+        details={
+          pendingExternalTransfer
+            ? [
+                `Estudante: ${pendingExternalTransfer.student.nome_completo}`,
+                `Turma / Turno de origem: ${pendingExternalTransfer.originTurma} (${pendingExternalTransfer.originTurno})`,
+                `Data da Transferência: ${formatDateBr(pendingExternalTransfer.transferDate)}`,
+              ]
+            : undefined
+        }
+        confirmLabel="Confirmar Transferência Externa"
+        isProcessing={isProcessing}
+        onCancel={() => setPendingExternalTransfer(null)}
+        onConfirm={async () => {
+          if (!pendingExternalTransfer) return;
+          setIsProcessing(true);
+          setExternalError(null);
+          try {
+            await onExternalTransfer(pendingExternalTransfer);
+            setPendingExternalTransfer(null);
+            setExternalStudentId('');
+          } catch (err) {
+            setExternalError(
+              err instanceof Error
+                ? err.message
+                : 'Falha ao registrar transferência externa.'
+            );
+            setPendingExternalTransfer(null);
+          } finally {
+            setIsProcessing(false);
+          }
+        }}
+      />
+
+      {/* Confirmação de Importação em Lote */}
       <ConfirmDialog
         open={pendingBatchConfirm}
         title={`Confirmar importação de ${importPreview.length} estudante(s)?`}
@@ -1633,6 +2393,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
         }}
       />
 
+      {/* Confirmação de Exclusão */}
       <ConfirmDialog
         open={Boolean(pendingDelete)}
         variant="danger"
@@ -1660,6 +2421,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
           }
         }}
       />
+
       {/* Modal Dedicado de Importação de Planilha AEE */}
       {showAeeModal && (
         <div

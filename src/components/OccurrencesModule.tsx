@@ -138,6 +138,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
 
   const alertStudents = useMemo(() => {
     return students
+      .filter((s) => s.status !== 'Transferido')
       .map((s) => ({
         student: s,
         count: getEffectiveAlertCount(s.student_id),
@@ -247,6 +248,15 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
 
     if (!selectedStudent) {
       setFormError('Selecione um estudante para vincular o registro.');
+      return;
+    }
+    if (!editingId && selectedStudent.status === 'Transferido') {
+      const dt = selectedStudent.data_transferencia
+        ? ` em ${formatDateBr(selectedStudent.data_transferencia)}`
+        : '';
+      setFormError(
+        `Estudante transferido(a) de escola${dt}. Novos lançamentos de ocorrências estão bloqueados.`
+      );
       return;
     }
     if (!selectedRegItem) {
@@ -502,11 +512,22 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                     className="mt-1.5 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
                   >
                     <option value="">Selecione o estudante...</option>
-                    {studentsFilteredForForm.map((s) => (
-                      <option key={s.student_id} value={s.student_id}>
-                        {s.nome_completo} ({s.turma})
-                      </option>
-                    ))}
+                    {studentsFilteredForForm.map((s) => {
+                      const isTransferred = s.status === 'Transferido';
+                      const dt = s.data_transferencia
+                        ? ` em ${formatDateBr(s.data_transferencia)}`
+                        : '';
+                      return (
+                        <option
+                          key={s.student_id}
+                          value={s.student_id}
+                          disabled={!editingId && isTransferred}
+                        >
+                          {s.nome_completo} ({s.turma})
+                          {isTransferred ? ` — TRANSFERIDO${dt} (bloqueado)` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>
@@ -807,9 +828,16 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                                 {st.nome_completo}
                               </span>
                             )}
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#475569]">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#475569]">
                               <span>{occ.turma}</span>
-                              {isAlert && (
+                              {st.status === 'Transferido' && (
+                                <span className="rounded bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                  {st.data_transferencia
+                                    ? `TRANSFERIDO EM ${formatDateBr(st.data_transferencia)}`
+                                    : 'TRANSFERIDO'}
+                                </span>
+                              )}
+                              {st.status !== 'Transferido' && isAlert && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="font-semibold text-[#DC2626]">
