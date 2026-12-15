@@ -10,6 +10,7 @@ import {
   SpaceReservation,
   SpaceResource,
   Student,
+  SystemAuditEntry,
   SystemConfig,
   Turno,
 } from '../types/school';
@@ -26,6 +27,7 @@ export const AUDIT_LOG_FILE_NAME = 'log_auditoria_alertas.json';
 export const ATRASOS_FILE_NAME = 'base_atrasos.json';
 export const RESERVATIONS_FILE_NAME = 'reservas_espacos.json';
 export const CONVOCACOES_FILE_NAME = 'convocacoes_agenda.json';
+export const SYSTEM_AUDIT_LOG_FILE_NAME = 'log_auditoria_sistema.json';
 export const CAROMETRO_FOLDER_NAME = 'Carometro_Fotos';
 
 export const DRIVE_ROOT_ACCESS_DENIED_MESSAGE =
@@ -602,29 +604,81 @@ export async function bootstrapDriveWorkspace(
   }
 
   const normalizedUsers = Array.isArray(loadedConfig.users)
-    ? loadedConfig.users.map((u) => ({
-        ...u,
-        nome_exibicao: u.nome_exibicao || u.name || u.email.split('@')[0],
-        permissions: {
-          ...DEFAULT_USER_PERMISSIONS,
-          ...u.permissions,
-          pode_reservar_espacos: Boolean(u.permissions?.pode_reservar_espacos),
-          visualizarAcompanhamentoSetorial: Boolean(
-            u.permissions?.visualizarAcompanhamentoSetorial
-          ),
-          gerenciarAcompanhamentoSetorial: Boolean(
-            u.permissions?.gerenciarAcompanhamentoSetorial
-          ),
-          gerenciarConvocacoes:
-            u.permissions?.gerenciarConvocacoes !== undefined
-              ? Boolean(u.permissions.gerenciarConvocacoes)
-              : DEFAULT_USER_PERMISSIONS.gerenciarConvocacoes,
-          registrarAtrasos:
-            u.permissions?.registrarAtrasos !== undefined
-              ? Boolean(u.permissions.registrarAtrasos)
-              : DEFAULT_USER_PERMISSIONS.registrarAtrasos,
-        },
-      }))
+    ? loadedConfig.users.map((u) => {
+        const rawPerms = (u.permissions || {}) as Partial<typeof DEFAULT_USER_PERMISSIONS>;
+        return {
+          ...u,
+          nome_exibicao: u.nome_exibicao || u.name || u.email.split('@')[0],
+          permissions: {
+            ...DEFAULT_USER_PERMISSIONS,
+            ...rawPerms,
+            acessarHub:
+              rawPerms.acessarHub !== undefined ? Boolean(rawPerms.acessarHub) : true,
+            acessarEstudantes:
+              rawPerms.acessarEstudantes !== undefined
+                ? Boolean(rawPerms.acessarEstudantes)
+                : Boolean(
+                    rawPerms.visualizarAcompanhamentoSetorial ||
+                      rawPerms.gerenciarAcompanhamentoSetorial
+                  ),
+            visualizarFichaIndividual:
+              rawPerms.visualizarFichaIndividual !== undefined
+                ? Boolean(rawPerms.visualizarFichaIndividual)
+                : true,
+            visualizarOcorrencias:
+              rawPerms.visualizarOcorrencias !== undefined
+                ? Boolean(rawPerms.visualizarOcorrencias)
+                : DEFAULT_USER_PERMISSIONS.visualizarOcorrencias,
+            registrarOcorrencias: Boolean(rawPerms.registrarOcorrencias),
+            registrarAtrasos:
+              rawPerms.registrarAtrasos !== undefined
+                ? Boolean(rawPerms.registrarAtrasos)
+                : DEFAULT_USER_PERMISSIONS.registrarAtrasos,
+            gerenciarConvocacoes:
+              rawPerms.gerenciarConvocacoes !== undefined
+                ? Boolean(rawPerms.gerenciarConvocacoes)
+                : DEFAULT_USER_PERMISSIONS.gerenciarConvocacoes,
+            acessarCentralAlertas:
+              rawPerms.acessarCentralAlertas !== undefined
+                ? Boolean(rawPerms.acessarCentralAlertas)
+                : Boolean(rawPerms.visualizarOcorrencias || rawPerms.resetarAlertas),
+            resetarAlertas: Boolean(rawPerms.resetarAlertas),
+            encaminharConselhoTutelar:
+              rawPerms.encaminharConselhoTutelar !== undefined
+                ? Boolean(rawPerms.encaminharConselhoTutelar)
+                : Boolean(rawPerms.resetarAlertas),
+            visualizarCalendario:
+              rawPerms.visualizarCalendario !== undefined
+                ? Boolean(rawPerms.visualizarCalendario)
+                : true,
+            gerenciarCalendario: Boolean(rawPerms.gerenciarCalendario),
+            visualizarEstatisticas:
+              rawPerms.visualizarEstatisticas !== undefined
+                ? Boolean(rawPerms.visualizarEstatisticas)
+                : Boolean(rawPerms.visualizarOcorrencias),
+            exportarRelatorios:
+              rawPerms.exportarRelatorios !== undefined
+                ? Boolean(rawPerms.exportarRelatorios)
+                : DEFAULT_USER_PERMISSIONS.exportarRelatorios,
+            visualizarRegimento:
+              rawPerms.visualizarRegimento !== undefined
+                ? Boolean(rawPerms.visualizarRegimento)
+                : true,
+            visualizarCarometro:
+              rawPerms.visualizarCarometro !== undefined
+                ? Boolean(rawPerms.visualizarCarometro)
+                : DEFAULT_USER_PERMISSIONS.visualizarCarometro,
+            pode_reservar_espacos: Boolean(rawPerms.pode_reservar_espacos),
+            acessarAdministracao: Boolean(rawPerms.acessarAdministracao),
+            visualizarAcompanhamentoSetorial: Boolean(
+              rawPerms.visualizarAcompanhamentoSetorial
+            ),
+            gerenciarAcompanhamentoSetorial: Boolean(
+              rawPerms.gerenciarAcompanhamentoSetorial
+            ),
+          },
+        };
+      })
     : [];
 
   const config: SystemConfig = {
@@ -740,6 +794,45 @@ export async function saveConvocacoes(
     return;
   }
   await writeJsonFile(accessToken, ctx.convocacoesFileId, convocacoes);
+}
+
+export async function loadSystemAuditLogs(
+  accessToken: string,
+  ctx: DriveWorkspaceContext
+): Promise<SystemAuditEntry[]> {
+  if (ctx.systemAuditFileId) {
+    const data = await readJsonFile<SystemAuditEntry[]>(
+      accessToken,
+      ctx.systemAuditFileId
+    );
+    return Array.isArray(data) ? data : [];
+  }
+  const res = await ensureJsonFile<SystemAuditEntry[]>(
+    accessToken,
+    SYSTEM_AUDIT_LOG_FILE_NAME,
+    ctx.rootFolderId,
+    []
+  );
+  ctx.systemAuditFileId = res.fileId;
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+export async function saveSystemAuditLogs(
+  accessToken: string,
+  ctx: DriveWorkspaceContext,
+  logs: SystemAuditEntry[]
+): Promise<void> {
+  if (!ctx.systemAuditFileId) {
+    const fileId = await createJsonFile(
+      accessToken,
+      SYSTEM_AUDIT_LOG_FILE_NAME,
+      ctx.rootFolderId,
+      logs
+    );
+    ctx.systemAuditFileId = fileId;
+    return;
+  }
+  await writeJsonFile(accessToken, ctx.systemAuditFileId, logs);
 }
 
 export async function loadYearShiftData(

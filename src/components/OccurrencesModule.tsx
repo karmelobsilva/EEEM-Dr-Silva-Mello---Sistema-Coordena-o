@@ -64,6 +64,8 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
 }) => {
   const canCreateOrEdit = userRole === 'ADMIN' || permissions.registrarOcorrencias;
   const canResetAlert = userRole === 'ADMIN' || permissions.resetarAlertas;
+  const canViewDossier =
+    userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
 
   const turmasDisponiveis = useMemo(() => {
     const set = new Set(students.map((s) => s.turma));
@@ -338,13 +340,19 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                 className="flex items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3"
               >
                 <div className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpenDossier(student)}
-                    className="truncate text-left text-sm font-semibold text-[#1C2F57] hover:underline block w-full"
-                  >
-                    {student.nome_completo}
-                  </button>
+                  {canViewDossier ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDossier(student)}
+                      className="truncate text-left text-sm font-semibold text-[#1C2F57] hover:underline block w-full"
+                    >
+                      {student.nome_completo}
+                    </button>
+                  ) : (
+                    <p className="truncate text-left text-sm font-semibold text-[#1C2F57] block w-full">
+                      {student.nome_completo}
+                    </p>
+                  )}
                   <p className="text-xs text-[#475569] tabular-nums">
                     {student.turma} ·{' '}
                     <span className="font-semibold text-[#DC2626]">
@@ -354,13 +362,15 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpenDossier(student)}
-                    className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#1C2F57] hover:bg-slate-50"
-                  >
-                    Dossiê
-                  </button>
+                  {canViewDossier && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDossier(student)}
+                      className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#1C2F57] hover:bg-slate-50"
+                    >
+                      Dossiê
+                    </button>
+                  )}
                   {canResetAlert && (
                     <button
                       type="button"
@@ -645,7 +655,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                {selectedStudent ? (
+                {selectedStudent && canViewDossier ? (
                   <button
                     type="button"
                     onClick={() => onOpenDossier(selectedStudent)}
@@ -784,13 +794,19 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                       <td className="px-3.5 py-3">
                         {st ? (
                           <div>
-                            <button
-                              type="button"
-                              onClick={() => onOpenDossier(st)}
-                              className="font-semibold text-[#1C2F57] hover:underline text-left"
-                            >
-                              {st.nome_completo}
-                            </button>
+                            {canViewDossier ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenDossier(st)}
+                                className="font-semibold text-[#1C2F57] hover:underline text-left"
+                              >
+                                {st.nome_completo}
+                              </button>
+                            ) : (
+                              <span className="font-semibold text-[#1C2F57] text-left block">
+                                {st.nome_completo}
+                              </span>
+                            )}
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#475569]">
                               <span>{occ.turma}</span>
                               {isAlert && (
@@ -831,7 +847,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                       </td>
                       <td className="px-3.5 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          {st && (
+                          {st && canViewDossier && (
                             <button
                               type="button"
                               onClick={() => onOpenDossier(st)}

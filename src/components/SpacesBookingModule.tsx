@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -61,6 +61,7 @@ export const SpacesBookingModule: React.FC<SpacesBookingModuleProps> = ({
   );
   const [filterSpaceId, setFilterSpaceId] = useState<string>('TODOS');
   const [showAllDates, setShowAllDates] = useState<boolean>(true);
+  const [onlyActiveTurno, setOnlyActiveTurno] = useState<boolean>(true);
 
   // Formulário de reserva
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -71,6 +72,12 @@ export const SpacesBookingModule: React.FC<SpacesBookingModuleProps> = ({
   const [atividade, setAtividade] = useState<string>('');
   const [observacoes, setObservacoes] = useState<string>('');
   const [conflictError, setConflictError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!editingId) {
+      setTurno(activeTurno);
+    }
+  }, [activeTurno, editingId]);
 
   const [pendingAction, setPendingAction] = useState<{
     nextList: SpaceReservation[];
@@ -84,6 +91,7 @@ export const SpacesBookingModule: React.FC<SpacesBookingModuleProps> = ({
 
   const filteredReservations = useMemo(() => {
     return reservations
+      .filter((r) => (onlyActiveTurno ? r.turno === activeTurno : true))
       .filter((r) => (showAllDates ? true : r.date === filterDate))
       .filter((r) => (filterSpaceId === 'TODOS' ? true : r.spaceId === filterSpaceId))
       .sort(
@@ -92,7 +100,7 @@ export const SpacesBookingModule: React.FC<SpacesBookingModuleProps> = ({
           a.horario.localeCompare(b.horario) ||
           a.spaceName.localeCompare(b.spaceName)
       );
-  }, [reservations, showAllDates, filterDate, filterSpaceId]);
+  }, [reservations, onlyActiveTurno, activeTurno, showAllDates, filterDate, filterSpaceId]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -261,6 +269,16 @@ export const SpacesBookingModule: React.FC<SpacesBookingModuleProps> = ({
                   </option>
                 ))}
               </select>
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#475569]">
+                <input
+                  type="checkbox"
+                  checked={onlyActiveTurno}
+                  onChange={(e) => setOnlyActiveTurno(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[#1C2F57]"
+                />
+                <span>Somente {activeTurno}</span>
+              </label>
 
               <label className="inline-flex items-center gap-1.5 text-xs text-[#475569]">
                 <input

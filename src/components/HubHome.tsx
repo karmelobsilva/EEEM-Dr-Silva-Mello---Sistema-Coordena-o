@@ -51,8 +51,10 @@ export const HubHome: React.FC<HubHomeProps> = ({
   onSelectModule,
 }) => {
   const docsSincronizados = students.filter((s) => Boolean(s.google_doc_id)).length;
+  const isAdmin = userRole === 'ADMIN';
   const canAccessEstudantes =
-    userRole === 'ADMIN' ||
+    isAdmin ||
+    permissions.acessarEstudantes ||
     permissions.visualizarAcompanhamentoSetorial ||
     permissions.gerenciarAcompanhamentoSetorial;
 
@@ -72,7 +74,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
       metric: `${occurrences.length} registros`,
       icon: ClipboardList,
       visible:
-        userRole === 'ADMIN' ||
+        isAdmin ||
         permissions.visualizarOcorrencias ||
         permissions.registrarOcorrencias,
       tone: 'navy',
@@ -86,7 +88,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
           ? `${overdueConvocacoesCount} atrasada(s)`
           : 'Agenda por turno',
       icon: CalendarClock,
-      visible: true,
+      visible: isAdmin || permissions.gerenciarConvocacoes,
       tone: overdueConvocacoesCount > 0 ? 'red' : 'amber',
     },
     {
@@ -95,7 +97,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
       subtitle: 'Toque rápido na foto · Ciclo de 3',
       metric: `${atrasosCount} em ${anoLetivo}`,
       icon: Clock,
-      visible: true,
+      visible: isAdmin || permissions.registrarAtrasos,
       tone: 'amber',
     },
     {
@@ -105,9 +107,10 @@ export const HubHome: React.FC<HubHomeProps> = ({
       metric: alertCount > 0 ? `${alertCount} ativo(s)` : 'Sem alertas',
       icon: ShieldAlert,
       visible:
-        userRole === 'ADMIN' ||
-        permissions.visualizarOcorrencias ||
-        permissions.resetarAlertas,
+        isAdmin ||
+        permissions.acessarCentralAlertas ||
+        permissions.resetarAlertas ||
+        permissions.encaminharConselhoTutelar,
       tone: alertCount > 0 ? 'red' : 'slate',
     },
     {
@@ -125,7 +128,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
       subtitle: 'Fotos por turma e importação PDF',
       metric: `${students.length} fichas`,
       icon: Camera,
-      visible: userRole === 'ADMIN' || permissions.visualizarCarometro,
+      visible: isAdmin || permissions.visualizarCarometro,
       tone: 'slate',
     },
     {
@@ -134,7 +137,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
       subtitle: 'Gráficos e comparativos por turma',
       metric: 'Indicadores',
       icon: BarChart3,
-      visible: userRole === 'ADMIN' || permissions.visualizarOcorrencias,
+      visible: isAdmin || permissions.visualizarEstatisticas,
       tone: 'slate',
     },
     {
@@ -143,7 +146,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
       subtitle: 'Artigos 219, 226, 231 e medidas',
       metric: 'Consulta rápida',
       icon: BookOpen,
-      visible: true,
+      visible: isAdmin || permissions.visualizarRegimento,
       tone: 'slate',
     },
     {
@@ -152,7 +155,10 @@ export const HubHome: React.FC<HubHomeProps> = ({
       subtitle: `Datas letivas e eventos ${anoLetivo}`,
       metric: '202 dias letivos',
       icon: CalendarDays,
-      visible: true,
+      visible:
+        isAdmin ||
+        permissions.visualizarCalendario ||
+        permissions.gerenciarCalendario,
       tone: 'slate',
     },
     {
@@ -263,7 +269,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
               </div>
             </div>
 
-            {userRole === 'ADMIN' && (
+            {(isAdmin || permissions.acessarAdministracao) && (
               <button
                 type="button"
                 onClick={() => onSelectModule('admin')}

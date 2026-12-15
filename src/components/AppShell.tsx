@@ -29,8 +29,6 @@ interface AppShellProps {
   activeModule: ActiveModule;
   onSelectModule: (mod: ActiveModule) => void;
   anoLetivo: string;
-  availableYears: string[];
-  onChangeAno: (ano: string) => void;
   turno: Turno;
   onChangeTurno: (turno: Turno) => void;
   alertCount: number;
@@ -65,8 +63,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   activeModule,
   onSelectModule,
   anoLetivo,
-  availableYears,
-  onChangeAno,
   turno,
   onChangeTurno,
   alertCount,
@@ -82,6 +78,8 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const isAdmin = userRole === 'ADMIN';
+
   const navItems: Array<{
     id: ActiveModule;
     label: string;
@@ -89,13 +87,18 @@ export const AppShell: React.FC<AppShellProps> = ({
     visible: boolean;
     badge?: number;
   }> = [
-    { id: 'hub', label: 'Hub Institucional', icon: LayoutGrid, visible: true },
+    {
+      id: 'hub',
+      label: 'Hub Institucional',
+      icon: LayoutGrid,
+      visible: isAdmin || permissions.acessarHub,
+    },
     {
       id: 'ocorrencias',
       label: 'Ocorrências',
       icon: ClipboardList,
       visible:
-        userRole === 'ADMIN' ||
+        isAdmin ||
         permissions.visualizarOcorrencias ||
         permissions.registrarOcorrencias,
     },
@@ -103,47 +106,72 @@ export const AppShell: React.FC<AppShellProps> = ({
       id: 'convocacoes',
       label: 'Convocações',
       icon: CalendarClock,
-      visible: true,
+      visible: isAdmin || permissions.gerenciarConvocacoes,
       badge: overdueConvocacoesCount,
     },
     {
       id: 'atrasos',
       label: 'Atrasos',
       icon: Clock,
-      visible: true,
+      visible: isAdmin || permissions.registrarAtrasos,
     },
     {
       id: 'alertas',
       label: 'Central de Alertas',
       icon: ShieldAlert,
       visible:
-        userRole === 'ADMIN' ||
-        permissions.visualizarOcorrencias ||
-        permissions.resetarAlertas,
+        isAdmin ||
+        permissions.acessarCentralAlertas ||
+        permissions.resetarAlertas ||
+        permissions.encaminharConselhoTutelar,
       badge: alertCount,
     },
     {
       id: 'estatisticas',
       label: 'Estatísticas',
       icon: BarChart3,
-      visible: userRole === 'ADMIN' || permissions.visualizarOcorrencias,
+      visible: isAdmin || permissions.visualizarEstatisticas,
     },
     {
       id: 'carometro',
       label: 'Carômetro',
       icon: Camera,
-      visible: userRole === 'ADMIN' || permissions.visualizarCarometro,
+      visible: isAdmin || permissions.visualizarCarometro,
     },
-    { id: 'regimento', label: 'Regimento SEDU-ES', icon: BookOpen, visible: true },
-    { id: 'calendario', label: 'Calendário Escolar', icon: CalendarDays, visible: true },
-    { id: 'espacos', label: 'Espaços Alternativos', icon: Building2, visible: true },
-    { id: 'armarios', label: 'Armários (Fase 2)', icon: Archive, visible: true },
+    {
+      id: 'regimento',
+      label: 'Regimento SEDU-ES',
+      icon: BookOpen,
+      visible: isAdmin || permissions.visualizarRegimento,
+    },
+    {
+      id: 'calendario',
+      label: 'Calendário Escolar',
+      icon: CalendarDays,
+      visible:
+        isAdmin ||
+        permissions.visualizarCalendario ||
+        permissions.gerenciarCalendario,
+    },
+    {
+      id: 'espacos',
+      label: 'Espaços Alternativos',
+      icon: Building2,
+      visible: true,
+    },
+    {
+      id: 'armarios',
+      label: 'Armários (Fase 2)',
+      icon: Archive,
+      visible: true,
+    },
     {
       id: 'estudantes',
       label: 'Estudantes',
       icon: Users,
       visible:
-        userRole === 'ADMIN' ||
+        isAdmin ||
+        permissions.acessarEstudantes ||
         permissions.visualizarAcompanhamentoSetorial ||
         permissions.gerenciarAcompanhamentoSetorial,
     },
@@ -151,7 +179,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       id: 'admin',
       label: 'Administração',
       icon: Settings,
-      visible: userRole === 'ADMIN',
+      visible: isAdmin || permissions.acessarAdministracao,
     },
   ];
 
@@ -255,8 +283,15 @@ export const AppShell: React.FC<AppShellProps> = ({
     </div>
   );
 
+  const workspaceBgClass =
+    turno === 'Matutino' ? 'bg-[#F0F7FF]' : 'bg-[#F2FBF6]';
+  const headerBorderClass =
+    turno === 'Matutino'
+      ? 'border-sky-200/80 bg-white/95 backdrop-blur-xs'
+      : 'border-emerald-200/80 bg-white/95 backdrop-blur-xs';
+
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className={`flex min-h-screen text-[#0F172A] transition-colors duration-200 ${workspaceBgClass}`}>
       {/* Sidebar Desktop */}
       <aside className="no-print hidden w-64 shrink-0 lg:block">
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
@@ -277,7 +312,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 border-b border-[#E2E8F0] bg-white px-4 py-3 sm:px-6">
+        <header className={`no-print sticky top-0 z-30 border-b px-4 py-3 sm:px-6 ${headerBorderClass}`}>
           <div className="flex flex-wrap items-center justify-between gap-4">
             {/* Zone 1: Breadcrumb */}
             <div className="flex items-center gap-3 min-w-0">
@@ -290,43 +325,36 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <Menu className="h-4 w-4" />
               </button>
               <div className="flex items-center gap-2 text-sm min-w-0">
-                <button
-                  type="button"
-                  onClick={() => onSelectModule('hub')}
-                  className="font-semibold text-[#1C2F57] hover:underline whitespace-nowrap shrink-0"
-                >
-                  Início
-                </button>
-                <span className="text-slate-400" aria-hidden="true">
-                  /
-                </span>
+                {(isAdmin || permissions.acessarHub) && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onSelectModule('hub')}
+                      className="font-semibold text-[#1C2F57] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Início
+                    </button>
+                    <span className="text-slate-400" aria-hidden="true">
+                      /
+                    </span>
+                  </>
+                )}
                 <span className="truncate font-semibold text-[#0F172A]">
                   {MODULE_LABELS[activeModule]}
                 </span>
               </div>
             </div>
 
-            {/* Zone 2 & 3: Seletores Globais de Ano/Turno + Ação Primária */}
+            {/* Zone 2 & 3: Indicador Informativo de Ano Letivo + Seletor de Turno + Sincronizar */}
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <label
-                  htmlFor="global-year-select"
-                  className="text-xs font-medium text-[#475569] whitespace-nowrap"
-                >
-                  Ano Letivo
-                </label>
-                <select
-                  id="global-year-select"
-                  value={anoLetivo}
-                  onChange={(e) => onChangeAno(e.target.value)}
-                  className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-[#1C2F57] focus:border-[#1C2F57] focus:outline-none tabular-nums"
-                >
-                  {availableYears.map((yr) => (
-                    <option key={yr} value={yr}>
-                      {yr}
-                    </option>
-                  ))}
-                </select>
+              <div
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#475569] select-none"
+                title="A alteração do ano letivo é restrita à aba Administração"
+              >
+                <span className="font-medium">Ano Letivo</span>
+                <span className="font-mono font-bold text-[#1C2F57] tabular-nums">
+                  {anoLetivo}
+                </span>
               </div>
 
               <div
@@ -334,20 +362,27 @@ export const AppShell: React.FC<AppShellProps> = ({
                 role="group"
                 aria-label="Seletor de turno"
               >
-                {(['Matutino', 'Integral'] as Turno[]).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => onChangeTurno(t)}
-                    className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      turno === t
-                        ? 'bg-[#1C2F57] text-white'
-                        : 'text-[#475569] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
+                {(['Matutino', 'Integral'] as Turno[]).map((t) => {
+                  const active = turno === t;
+                  const activeClasses =
+                    t === 'Matutino'
+                      ? 'bg-[#1C2F57] text-white shadow-xs'
+                      : 'bg-emerald-700 text-white shadow-xs';
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => onChangeTurno(t)}
+                      className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? activeClasses
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  );
+                })}
               </div>
 
               <button

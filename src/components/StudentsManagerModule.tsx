@@ -109,6 +109,7 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
     permissions.visualizarAcompanhamentoSetorial ||
     permissions.gerenciarAcompanhamentoSetorial;
   const canManageSectors = isAdmin || permissions.gerenciarAcompanhamentoSetorial;
+  const canViewDossier = isAdmin || permissions.visualizarFichaIndividual;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const aeeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -763,13 +764,19 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                   >
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenDossier(st)}
-                          className="truncate text-left text-xs font-bold text-[#1C2F57] hover:underline"
-                        >
-                          {st.nome_completo}
-                        </button>
+                        {canViewDossier ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossier(st)}
+                            className="truncate text-left text-xs font-bold text-[#1C2F57] hover:underline"
+                          >
+                            {st.nome_completo}
+                          </button>
+                        ) : (
+                          <span className="truncate text-left text-xs font-bold text-[#1C2F57]">
+                            {st.nome_completo}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-[#475569]">
                         {st.turma} · {st.turno}
@@ -808,14 +815,16 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                     </div>
 
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onOpenDossier(st)}
-                        title="Abrir Ficha Individual"
-                        className="rounded-md border border-[#E2E8F0] bg-white p-1.5 text-[#1C2F57] hover:bg-slate-100"
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                      </button>
+                      {canViewDossier && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDossier(st)}
+                          title="Abrir Ficha Individual"
+                          className="rounded-md border border-[#E2E8F0] bg-white p-1.5 text-[#1C2F57] hover:bg-slate-100"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {canManageSectors && (
                         <button
                           type="button"
@@ -1505,14 +1514,16 @@ export const StudentsManagerModule: React.FC<StudentsManagerModuleProps> = ({
                       </td>
                       <td className="px-3.5 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onOpenDossier(st)}
-                            title="Abrir Dossiê"
-                            className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                          </button>
+                          {canViewDossier && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDossier(st)}
+                              title="Abrir Dossiê"
+                              className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {isAdmin && (
                             <>
                               <button

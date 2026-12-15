@@ -1,17 +1,36 @@
 import React from 'react';
-import { FolderLock, FileCheck2, ShieldCheck } from 'lucide-react';
+import {
+  FileCheck2,
+  FolderLock,
+  Loader2,
+  LogOut,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
+import { Turno } from '../types/school';
 
 interface LoginScreenProps {
   isLoggingIn: boolean;
   errorMessage: string | null;
   onLogin: () => void;
+  authenticatedUser?: { displayName: string; email: string } | null;
+  selectingShift?: Turno | null;
+  onSelectShift?: (turno: Turno) => void;
+  onSwitchAccount?: () => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   isLoggingIn,
   errorMessage,
   onLogin,
+  authenticatedUser,
+  selectingShift,
+  onSelectShift,
+  onSwitchAccount,
 }) => {
+  const showShiftSelection = Boolean(authenticatedUser && onSelectShift);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-between">
       <header className="border-b border-[#E2E8F0] bg-white px-6 py-4">
@@ -76,8 +95,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <span>Dossiê Google Docs</span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                  Sincronização idempotente com cabeçalho duplo e histórico
-                  editável de 2025.
+                  Sincronização idempotente com cabeçalho institucional e
+                  histórico disciplinar completo.
                 </p>
               </div>
 
@@ -109,13 +128,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     className="h-20 w-20 object-contain"
                   />
                 </div>
-                <h2 className="mt-4 font-display text-xl font-bold text-[#0F172A]">
-                  Acesso Institucional
-                </h2>
-                <p className="mt-1.5 text-sm text-[#475569]">
-                  Entre com sua conta Google institucional para conectar o Drive e
-                  o Docs da escola.
-                </p>
+
+                {showShiftSelection && authenticatedUser ? (
+                  <>
+                    <h2 className="mt-4 font-display text-xl font-bold text-[#1C2F57]">
+                      Selecione o Turno de Atuação
+                    </h2>
+                    <p className="mt-1.5 text-sm text-[#475569]">
+                      Conectado como{' '}
+                      <strong className="text-[#0F172A]">
+                        {authenticatedUser.displayName}
+                      </strong>
+                    </p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {authenticatedUser.email}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h2 className="mt-4 font-display text-xl font-bold text-[#0F172A]">
+                      Acesso Institucional
+                    </h2>
+                    <p className="mt-1.5 text-sm text-[#475569]">
+                      Entre com sua conta Google institucional para conectar o
+                      Drive e o Docs da escola.
+                    </p>
+                  </>
+                )}
               </div>
 
               {errorMessage && (
@@ -127,45 +166,113 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
               )}
 
-              <div className="mt-7 flex justify-center">
-                <button
-                  type="button"
-                  onClick={onLogin}
-                  disabled={isLoggingIn}
-                  className="gsi-material-button group relative inline-flex w-full items-center justify-center gap-3 rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-sm font-semibold text-[#0F172A] shadow-xs transition-all hover:border-[#1C2F57] hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C2F57] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <span className="h-5 w-5 shrink-0">
-                    <svg
-                      version="1.1"
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 48 48"
-                      className="block h-5 w-5"
-                    >
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                    </svg>
-                  </span>
-                  <span className="whitespace-nowrap">
-                    {isLoggingIn
-                      ? 'Autenticando no Google Workspace...'
-                      : 'Entrar com Google'}
-                  </span>
-                </button>
-              </div>
+              {showShiftSelection && onSelectShift ? (
+                <div className="mt-6 space-y-3">
+                  <button
+                    type="button"
+                    disabled={Boolean(selectingShift)}
+                    onClick={() => onSelectShift('Matutino')}
+                    className="group flex w-full items-center justify-between gap-3 rounded-xl border-2 border-sky-200 bg-[#F0F7FF] px-5 py-4 text-left transition-all hover:border-[#1C2F57] hover:bg-sky-100/70 focus-visible:outline-2 focus-visible:outline-[#1C2F57] disabled:opacity-60"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#1C2F57] text-white shadow-xs">
+                        {selectingShift === 'Matutino' ? (
+                          <Loader2 className="h-5 w-5 animate-spin" />
+                        ) : (
+                          <Sun className="h-5 w-5 text-[#F08A1D]" />
+                        )}
+                      </div>
+                      <div>
+                        <p className="font-display text-base font-bold tracking-wide text-[#1C2F57]">
+                          MATUTINO
+                        </p>
+                        <p className="text-xs text-[#475569]">
+                          Painel e registros do turno da manhã · Fundo azul suave
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={Boolean(selectingShift)}
+                    onClick={() => onSelectShift('Integral')}
+                    className="group flex w-full items-center justify-between gap-3 rounded-xl border-2 border-emerald-200 bg-[#F2FBF6] px-5 py-4 text-left transition-all hover:border-emerald-700 hover:bg-emerald-100/70 focus-visible:outline-2 focus-visible:outline-emerald-700 disabled:opacity-60"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs">
+                        {selectingShift === 'Integral' ? (
+                          <Loader2 className="h-5 w-5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-5 w-5 text-amber-300" />
+                        )}
+                      </div>
+                      <div>
+                        <p className="font-display text-base font-bold tracking-wide text-emerald-950">
+                          INTEGRAL
+                        </p>
+                        <p className="text-xs text-[#475569]">
+                          Painel e registros do ensino integral · Fundo verde menta
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+
+                  {onSwitchAccount && (
+                    <div className="pt-2 text-center">
+                      <button
+                        type="button"
+                        disabled={Boolean(selectingShift)}
+                        onClick={onSwitchAccount}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#1C2F57] hover:underline disabled:opacity-50"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Trocar conta Google</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-7 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={onLogin}
+                    disabled={isLoggingIn}
+                    className="gsi-material-button group relative inline-flex w-full items-center justify-center gap-3 rounded-lg border border-[#CBD5E1] bg-white px-5 py-3 text-sm font-semibold text-[#0F172A] shadow-xs transition-all hover:border-[#1C2F57] hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C2F57] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <span className="h-5 w-5 shrink-0">
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        className="block h-5 w-5"
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                      </svg>
+                    </span>
+                    <span className="whitespace-nowrap">
+                      {isLoggingIn
+                        ? 'Autenticando no Google Workspace...'
+                        : 'Entrar com Google'}
+                    </span>
+                  </button>
+                </div>
+              )}
 
               <div className="mt-6 border-t border-[#E2E8F0] pt-4 text-center text-xs text-[#475569]">
                 Escopos solicitados: Google Drive e Google Docs para gestão

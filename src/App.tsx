@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AcompanhamentoSetorial,
   ActiveModule,
@@ -14,6 +14,8 @@ import {
   Occurrence,
   SpaceReservation,
   Student,
+  SystemAuditActionType,
+  SystemAuditEntry,
   SystemConfig,
   Turno,
   UserPermissions,
@@ -35,6 +37,7 @@ import {
   getUserDisplayName,
   loadConvocacoes,
   loadSpaceReservations,
+  loadSystemAuditLogs,
   loadYearShiftData,
   saveAtrasosJson,
   saveAuditLogsJson,
@@ -42,6 +45,7 @@ import {
   saveOccurrencesJson,
   saveSpaceReservations,
   saveStudentsJson,
+  saveSystemAuditLogs,
   saveSystemConfig,
   trashFolder,
   uploadImageToDrive,
@@ -76,6 +80,17 @@ interface ShiftDataBundle {
   atrasos: AtrasoRecord[];
 }
 
+const ACTION_LABELS_MAP: Record<SystemAuditActionType, string> = {
+  IMPORTACAO_ESTUDANTES: 'Importação de Estudantes',
+  REGISTRO_OCORRENCIA: 'Registro de Ocorrência',
+  EDICAO_SUSPENSAO: 'Edição / Suspensão',
+  REGISTRO_ATRASO: 'Registro de Atraso',
+  CONVOCACAO_ATENDIMENTO: 'Convocação / Atendimento',
+  ACOMPANHAMENTO_SETORIAL: 'Acompanhamento Setorial',
+  PERMISSOES_ANO_LETIVO: 'Permissões / Ano Letivo',
+  ALERTA_ENCAMINHAMENTO: 'Alertas e Encaminhamentos',
+};
+
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [needsAuth, setNeedsAuth] = useState<boolean>(true);
@@ -86,8 +101,12 @@ export default function App() {
   const [config, setConfig] = useState<SystemConfig | null>(null);
   const [reservations, setReservations] = useState<SpaceReservation[]>([]);
   const [convocacoes, setConvocacoes] = useState<ConvocacaoRecord[]>([]);
+  const [systemAuditLogs, setSystemAuditLogs] = useState<SystemAuditEntry[]>([]);
+  const systemAuditLogsRef = useRef<SystemAuditEntry[]>([]);
   const [anoLetivo, setAnoLetivo] = useState<string>('2026');
   const [turno, setTurno] = useState<Turno>('Matutino');
+  const [hasSelectedShift, setHasSelectedShift] = useState<boolean>(false);
+  const [selectingShift, setSelectingShift] = useState<Turno | null>(null);
   const [activeModule, setActiveModule] = useState<ActiveModule>('hub');
 
   const [shiftBundles, setShiftBundles] = useState<Record<string, ShiftDataBundle>>({});
@@ -106,6 +125,10 @@ export default function App() {
     message: string;
   } | null>(null);
 
+  useEffect(() => {
+    systemAuditLogsRef.current = systemAuditLogs;
+  }, [systemAuditLogs]);
+
   const showToast = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ type, message });
     setTimeout(() => {
@@ -123,6 +146,8 @@ export default function App() {
       if (msg === 'AUTH_EXPIRED') {
         setNeedsAuth(true);
         setSession(null);
+        setHasSelectedShift(false);
+        setSelectingShift(null);
         setAuthError(
           'Sua sessão do Google Workspace expirou. Entre novamente para continuar.'
         );
@@ -174,18 +199,16 @@ export default function App() {
           : loadedConfig.years[loadedConfig.years.length - 1] || '2026';
         setAnoLetivo(preferredYear);
 
-        const [, loadedReservations, loadedConvocacoes] = await Promise.all([
-          loadShiftIntoState(
-            authSession.accessToken,
-            context,
-            preferredYear,
-            'Matutino'
-          ),
-          loadSpaceReservations(authSession.accessToken, context),
-          loadConvocacoes(authSession.accessToken, context),
-        ]);
+        const [loadedReservations, loadedConvocacoes, loadedSystemAudit] =
+          await Promise.all([
+            loadSpaceReservations(authSession.accessToken, context),
+            loadConvocacoes(authSession.accessToken, context),
+            loadSystemAuditLogs(authSession.accessToken, context),
+          ]);
         setReservations(loadedReservations);
         setConvocacoes(loadedConvocacoes);
+        setSystemAuditLogs(loadedSystemAudit);
+        systemAuditLogsRef.current = loadedSystemAudit;
       } catch (err) {
         if (err instanceof DriveRootAccessError) {
           setWorkspaceError({
@@ -214,7 +237,7 @@ export default function App() {
         setIsSyncing(false);
       }
     },
-    [loadShiftIntoState, handleApiError]
+    [handleApiError]
   );
 
   useEffect(() => {
@@ -232,6 +255,8 @@ export default function App() {
       () => {
         setNeedsAuth(true);
         setSession(null);
+        setHasSelectedShift(false);
+        setSelectingShift(null);
       }
     );
     return () => unsub();
@@ -240,6 +265,7 @@ export default function App() {
   const handleLogin = async () => {
     setIsLoggingIn(true);
     setAuthError(null);
+    setHasSelectedShift(false);
     try {
       const { user, accessToken } = await googleSignIn();
       const nextSession: AuthSession = {
@@ -260,6 +286,21 @@ export default function App() {
     }
   };
 
+  const handleSelectShiftAfterLogin = async (chosenTurno: Turno) => {
+    if (!session || !driveCtx) return;
+    setSelectingShift(chosenTurno);
+    setAuthError(null);
+    try {
+      await loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, chosenTurno);
+      setTurno(chosenTurno);
+      setHasSelectedShift(true);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setSelectingShift(null);
+    }
+  };
+
   const handleLogout = async () => {
     await logout();
     setSession(null);
@@ -268,8 +309,12 @@ export default function App() {
     setWorkspaceError(null);
     setReservations([]);
     setConvocacoes([]);
+    setSystemAuditLogs([]);
+    systemAuditLogsRef.current = [];
     setShiftBundles({});
     setDossierStudent(null);
+    setHasSelectedShift(false);
+    setSelectingShift(null);
     setNeedsAuth(true);
     setActiveModule('hub');
   };
@@ -313,13 +358,57 @@ export default function App() {
     return getUserDisplayName(config, session.email, session.displayName);
   }, [config, session]);
 
-  // Troca de Ano Letivo ou Turno
+  const appendSystemAudit = useCallback(
+    async (params: {
+      actionType: SystemAuditActionType;
+      description: string;
+      studentName?: string;
+      turma?: string;
+      targetTurno?: Turno;
+      targetYear?: string;
+      legacyResetId?: string;
+    }) => {
+      if (!session || !driveCtx) return;
+      const entry: SystemAuditEntry = {
+        id: generateUuid(),
+        actionType: params.actionType,
+        actionLabel: ACTION_LABELS_MAP[params.actionType],
+        description: params.description,
+        actorName: userDisplayName || session.displayName,
+        actorEmail: session.email,
+        turno: params.targetTurno ?? turno,
+        anoLetivo: params.targetYear ?? anoLetivo,
+        studentName: params.studentName,
+        turma: params.turma,
+        legacyResetId: params.legacyResetId,
+        timestamp: new Date().toISOString(),
+      };
+      const nextLogs = [entry, ...systemAuditLogsRef.current];
+      systemAuditLogsRef.current = nextLogs;
+      setSystemAuditLogs(nextLogs);
+      try {
+        await saveSystemAuditLogs(session.accessToken, driveCtx, nextLogs);
+      } catch {
+        // Não bloqueia fluxo principal caso a gravação secundária do log falhe momentaneamente
+      }
+    },
+    [session, driveCtx, userDisplayName, turno, anoLetivo]
+  );
+
+  // Troca de Ano Letivo (exclusiva da Administração) ou Turno
   const handleChangeAno = async (nextYear: string) => {
+    if (nextYear === anoLetivo) return;
     setAnoLetivo(nextYear);
     if (!session || !driveCtx) return;
     setIsSyncing(true);
     try {
       await loadShiftIntoState(session.accessToken, driveCtx, nextYear, turno);
+      await appendSystemAudit({
+        actionType: 'PERMISSOES_ANO_LETIVO',
+        description: `Ano letivo alterado para ${nextYear}.`,
+        targetYear: nextYear,
+      });
+      showToast('success', `Ano letivo ${nextYear} ativado.`);
     } catch (err) {
       handleApiError(err);
     } finally {
@@ -353,13 +442,17 @@ export default function App() {
         session.displayName
       );
       setConfig(freshConfig);
-      const [, loadedReservations, loadedConvocacoes] = await Promise.all([
-        loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, turno),
-        loadSpaceReservations(session.accessToken, driveCtx),
-        loadConvocacoes(session.accessToken, driveCtx),
-      ]);
+      const [, loadedReservations, loadedConvocacoes, loadedSystemAudit] =
+        await Promise.all([
+          loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, turno),
+          loadSpaceReservations(session.accessToken, driveCtx),
+          loadConvocacoes(session.accessToken, driveCtx),
+          loadSystemAuditLogs(session.accessToken, driveCtx),
+        ]);
       setReservations(loadedReservations);
       setConvocacoes(loadedConvocacoes);
+      setSystemAuditLogs(loadedSystemAudit);
+      systemAuditLogsRef.current = loadedSystemAudit;
       showToast('success', 'Dados sincronizados com o Google Drive.');
     } catch (err) {
       handleApiError(err);
@@ -413,6 +506,8 @@ export default function App() {
       now.getMinutes()
     ).padStart(2, '0')}`;
     return convocacoes.filter((c) => {
+      if (c.student_turno && c.student_turno !== turno) return false;
+      if (c.ano_letivo && c.ano_letivo !== anoLetivo) return false;
       if (
         c.status === 'CONCLUIDA' ||
         c.status === 'ENCAMINHADA_CONSELHO_TUTELAR' ||
@@ -426,7 +521,7 @@ export default function App() {
       }
       return false;
     }).length;
-  }, [convocacoes]);
+  }, [convocacoes, turno, anoLetivo]);
 
   const alertThreshold = config?.alertThreshold ?? 6;
 
@@ -499,6 +594,10 @@ export default function App() {
   // Abertura da ficha com criação automática (lazy creation) caso o aluno ainda não tenha Google Doc
   const handleOpenDossier = useCallback(
     async (student: Student) => {
+      if (userRole !== 'ADMIN' && !permissions.visualizarFichaIndividual) {
+        showToast('error', 'Seu perfil não possui permissão para visualizar a Ficha Individual.');
+        return;
+      }
       setDossierStudent(student);
       if (student.google_doc_id || !session || !driveCtx) return;
 
@@ -532,6 +631,9 @@ export default function App() {
       }
     },
     [
+      userRole,
+      permissions.visualizarFichaIndividual,
+      showToast,
       session,
       driveCtx,
       anoLetivo,
@@ -588,6 +690,21 @@ export default function App() {
         },
       }));
 
+      await appendSystemAudit({
+        actionType:
+          isEdit || (typeof occ.suspensao_dias === 'number' && occ.suspensao_dias > 0)
+            ? 'EDICAO_SUSPENSAO'
+            : 'REGISTRO_OCORRENCIA',
+        description: `${isEdit ? 'Ocorrência editada' : 'Ocorrência registrada'} (${occ.classificacao} · ${occ.artigo} Inc. ${occ.inciso})${
+          typeof occ.suspensao_dias === 'number' && occ.suspensao_dias > 0
+            ? ` com suspensão de ${occ.suspensao_dias} dia(s)`
+            : ''
+        }. Medida: ${occ.medida_aplicada}`,
+        studentName: targetStudent?.nome_completo,
+        turma: occ.turma,
+        targetTurno,
+      });
+
       showToast(
         'success',
         'Ocorrência salva e Google Doc do estudante sincronizado.'
@@ -634,6 +751,14 @@ export default function App() {
           occurrences: nextOccurrences,
         },
       }));
+
+      await appendSystemAudit({
+        actionType: 'EDICAO_SUSPENSAO',
+        description: `Ocorrência excluída (${occ.classificacao} · ${occ.artigo} Inc. ${occ.inciso}, data ${formatDateBr(occ.data)}).`,
+        studentName: targetStudent?.nome_completo,
+        turma: occ.turma,
+      });
+
       showToast('success', 'Ocorrência removida e Google Doc atualizado.');
     } catch (err) {
       handleApiError(err);
@@ -703,6 +828,16 @@ export default function App() {
           auditLogs: nextLogs,
         },
       }));
+
+      await appendSystemAudit({
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        description: `Alerta concluído (${metrics.effectiveCount} ocorrências no ciclo). Justificativa: ${justificativa}`,
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+        legacyResetId: logEntry.reset_id,
+      });
+
       showToast(
         'success',
         `Ciclo de alerta de ${student.nome_completo} concluído e auditado.`
@@ -818,6 +953,15 @@ export default function App() {
         setDossierStudent(updatedStudent);
       }
 
+      await appendSystemAudit({
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        description: `${tipoEncaminhamento} (${formatDateBr(dataAtendimento)}): ${descricao}${marcarResolvido ? ' [Alerta concluído]' : ' [Em acompanhamento]'}`,
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+        legacyResetId: logEntry.reset_id,
+      });
+
       showToast(
         'success',
         marcarResolvido
@@ -926,6 +1070,15 @@ export default function App() {
         setDossierStudent(updatedStudent);
       }
 
+      await appendSystemAudit({
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        description: `Encaminhamento ao Conselho Tutelar (${formatDateBr(params.dataAtendimento)}): ${params.descricao}`,
+        studentName: params.student.nome_completo,
+        turma: params.student.turma,
+        targetTurno: params.student.turno,
+        legacyResetId: logEntry.reset_id,
+      });
+
       showToast(
         'success',
         `Caso de ${params.student.nome_completo} encaminhado ao Conselho Tutelar e alerta encerrado.`
@@ -1022,6 +1175,14 @@ export default function App() {
           auditLogs: nextLogs,
         },
       }));
+      await appendSystemAudit({
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        description: `Alerta encerrado após atendimento concluído na Agenda (${record.setor} · Resp.: ${record.responsavelConvocado}).`,
+        studentName: record.student_name,
+        turma: record.turma,
+        targetTurno,
+        legacyResetId: logEntry.reset_id,
+      });
       showToast(
         'success',
         `Atendimento concluído e alerta ativo de ${record.student_name} encerrado.`
@@ -1156,6 +1317,14 @@ export default function App() {
         prev?.student_id === updatedStudent.student_id ? updatedStudent : prev
       );
 
+      await appendSystemAudit({
+        actionType: 'CONVOCACAO_ATENDIMENTO',
+        description: `Termo de Ciência inserido no Google Doc (${record.setor} · Resp.: ${record.responsavelConvocado}, atendimento em ${formatDateBr(attendanceDate)}).`,
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+      });
+
       showToast(
         'success',
         `Termo de Ciência inserido ao final do Google Doc de ${student.nome_completo}.`
@@ -1255,6 +1424,14 @@ export default function App() {
           auditLogs: nextLogs,
         },
       }));
+      await appendSystemAudit({
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        description: `Convocação encaminhada ao Conselho Tutelar (${record.numeroConvocacao}ª convocação · Setor ${record.setor}).`,
+        studentName: record.student_name,
+        turma: record.turma,
+        targetTurno,
+        legacyResetId: logEntry.reset_id,
+      });
       showToast(
         'success',
         `Convocação de ${record.student_name} encaminhada ao Conselho Tutelar e registrada nas Estatísticas.`
@@ -1416,6 +1593,13 @@ export default function App() {
           [oldKey]: { ...oldData, students: nextOldStudents },
           [newKey]: { ...newData, students: nextNewStudents },
         }));
+        await appendSystemAudit({
+          actionType: 'IMPORTACAO_ESTUDANTES',
+          description: `Estudante transferido de ${previousStudent.turno} (${previousStudent.turma}) para ${student.turno} (${student.turma}).`,
+          studentName: student.nome_completo,
+          turma: student.turma,
+          targetTurno: student.turno,
+        });
         showToast(
           'success',
           `Estudante transferido para o turno ${student.turno} (${student.turma}).`
@@ -1461,6 +1645,15 @@ export default function App() {
         ...prev,
         [targetKey]: { ...shiftData, students: nextStudents },
       }));
+      await appendSystemAudit({
+        actionType: 'IMPORTACAO_ESTUDANTES',
+        description: exists
+          ? `Cadastro do estudante atualizado (${finalStudent.turma} · ${finalStudent.turno}).`
+          : `Novo estudante cadastrado manualmente (${finalStudent.turma} · ${finalStudent.turno}).`,
+        studentName: finalStudent.nome_completo,
+        turma: finalStudent.turma,
+        targetTurno: finalStudent.turno,
+      });
       showToast('success', 'Cadastro de estudante salvo no Google Drive.');
     } catch (err) {
       handleApiError(err);
@@ -1505,6 +1698,11 @@ export default function App() {
           [targetKey]: { ...shiftData, students: nextStudents },
         }));
       }
+
+      await appendSystemAudit({
+        actionType: 'IMPORTACAO_ESTUDANTES',
+        description: `Importação em lote de ${newStudents.length} estudante(s) via planilha (${byTurno.Matutino.length} Matutino · ${byTurno.Integral.length} Integral).`,
+      });
 
       showToast(
         'success',
@@ -1658,6 +1856,13 @@ export default function App() {
         ...prev,
         [currentKey]: { ...currentBundle, students: nextStudents },
       }));
+      await appendSystemAudit({
+        actionType: 'IMPORTACAO_ESTUDANTES',
+        description: `Cadastro do estudante removido (${student.turma} · ${student.turno}).`,
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+      });
       showToast('success', `${student.nome_completo} removido do cadastro.`);
     } catch (err) {
       handleApiError(err);
@@ -1669,6 +1874,10 @@ export default function App() {
     try {
       await saveSystemConfig(session.accessToken, driveCtx.configFileId, nextConfig);
       setConfig(nextConfig);
+      await appendSystemAudit({
+        actionType: 'PERMISSOES_ANO_LETIVO',
+        description: `Configuração institucional atualizada (Admins: ${nextConfig.admins.length}, Usuários: ${nextConfig.users.length}, Limiar: ${nextConfig.alertThreshold}).`,
+      });
       showToast('success', 'Configuração institucional salva no Google Drive.');
     } catch (err) {
       handleApiError(err);
@@ -1698,9 +1907,49 @@ export default function App() {
 
   const handleSaveConvocacoes = async (nextConvocacoes: ConvocacaoRecord[]) => {
     if (!session || !driveCtx) return;
+    const prevMap = new Map<string, ConvocacaoRecord>(
+      convocacoes.map((c) => [c.id, c])
+    );
     try {
       await saveConvocacoes(session.accessToken, driveCtx, nextConvocacoes);
       setConvocacoes(nextConvocacoes);
+
+      // Identifica a convocação criada, atualizada ou excluída para o log auditável
+      const created = nextConvocacoes.find((c) => !prevMap.has(c.id));
+      const deleted = convocacoes.find(
+        (c) => !nextConvocacoes.some((n) => n.id === c.id)
+      );
+      const updated = nextConvocacoes.find((c) => {
+        const old = prevMap.get(c.id);
+        return old && old.updated_at !== c.updated_at;
+      });
+
+      if (created) {
+        await appendSystemAudit({
+          actionType: 'CONVOCACAO_ATENDIMENTO',
+          description: `Nova convocação (${created.setor} · Resp.: ${created.responsavelConvocado})${created.dataAtendimento ? ` agendada para ${formatDateBr(created.dataAtendimento)}` : ''}.`,
+          studentName: created.student_name,
+          turma: created.turma,
+          targetTurno: created.student_turno,
+        });
+      } else if (updated) {
+        await appendSystemAudit({
+          actionType: 'CONVOCACAO_ATENDIMENTO',
+          description: `Convocação atualizada (${updated.numeroConvocacao}ª · Status: ${updated.status}${updated.dataAtendimento ? ` · Atendimento: ${formatDateBr(updated.dataAtendimento)}` : ''}).`,
+          studentName: updated.student_name,
+          turma: updated.turma,
+          targetTurno: updated.student_turno,
+        });
+      } else if (deleted) {
+        await appendSystemAudit({
+          actionType: 'CONVOCACAO_ATENDIMENTO',
+          description: `Registro de convocação removido (${deleted.numeroConvocacao}ª · Setor ${deleted.setor}).`,
+          studentName: deleted.student_name,
+          turma: deleted.turma,
+          targetTurno: deleted.student_turno,
+        });
+      }
+
       showToast('success', 'Convocações e agenda atualizadas no Google Drive.');
     } catch (err) {
       handleApiError(err);
@@ -1737,6 +1986,16 @@ export default function App() {
       setDossierStudent((prev) =>
         prev?.student_id === updatedStudent.student_id ? updatedStudent : prev
       );
+      await appendSystemAudit({
+        actionType: 'ACOMPANHAMENTO_SETORIAL',
+        description:
+          nextSetores.length > 0
+            ? `Acompanhamento setorial atualizado para: ${nextSetores.join(', ')}.`
+            : 'Acompanhamento setorial encerrado/removido.',
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+      });
       showToast('success', 'Acompanhamento setorial atualizado (uso interno).');
     } catch (err) {
       handleApiError(err);
@@ -1769,6 +2028,10 @@ export default function App() {
         ...prev,
         [currentKey]: { ...currentBundle, students: nextStudents },
       }));
+      await appendSystemAudit({
+        actionType: 'ACOMPANHAMENTO_SETORIAL',
+        description: `Marcação em lote AEE aplicada para ${updatedCount} estudante(s) via planilha.`,
+      });
       showToast(
         'success',
         `Marcação AEE aplicada em ${updatedCount} estudante(s) (somente base JSON interna).`
@@ -1970,6 +2233,20 @@ export default function App() {
       }
     }
 
+    await appendSystemAudit({
+      actionType: 'REGISTRO_ATRASO',
+      description: `Registro de atraso em ${formatDateBr(date)} para ${totalSavedCount} estudante(s): ${targetStudents
+        .slice(0, 6)
+        .map((s) => s.nome_completo)
+        .join(', ')}${targetStudents.length > 6 ? '...' : ''}.${
+        autoOccurrenceStudents.length > 0
+          ? ` Ocorrência Art. 219 (3 atrasos) gerada para: ${autoOccurrenceStudents.join(', ')}.`
+          : ''
+      }`,
+      studentName: targetStudents.length === 1 ? targetStudents[0].nome_completo : undefined,
+      turma: targetStudents.length === 1 ? targetStudents[0].turma : undefined,
+    });
+
     if (autoOccurrenceStudents.length > 0) {
       showToast(
         'success',
@@ -1999,6 +2276,13 @@ export default function App() {
         ...prev,
         [shiftKey]: { ...bundle, atrasos: nextAtrasos },
       }));
+      await appendSystemAudit({
+        actionType: 'REGISTRO_ATRASO',
+        description: `Registro de atraso removido (data ${formatDateBr(atraso.data)}).`,
+        studentName: atraso.student_name,
+        turma: atraso.turma,
+        targetTurno: atraso.turno,
+      });
       showToast('success', 'Registro de atraso removido.');
     } catch (err) {
       handleApiError(err);
@@ -2039,6 +2323,11 @@ export default function App() {
       await loadYearShiftData(session.accessToken, driveCtx, year, 'Integral');
       setConfig(nextConfig);
       setAnoLetivo(year);
+      await appendSystemAudit({
+        actionType: 'PERMISSOES_ANO_LETIVO',
+        description: `Novo ano letivo ${year} criado e ativado no Google Drive.`,
+        targetYear: year,
+      });
       showToast('success', `Ano letivo ${year} criado no Google Drive.`);
     } catch (err) {
       handleApiError(err);
@@ -2060,11 +2349,92 @@ export default function App() {
       if (anoLetivo === year && nextYears[0]) {
         await handleChangeAno(nextYears[0]);
       }
+      await appendSystemAudit({
+        actionType: 'PERMISSOES_ANO_LETIVO',
+        description: `Ano letivo ${year} removido da pasta central do Google Drive.`,
+        targetYear: year,
+      });
       showToast('success', `Ano letivo ${year} removido com segurança.`);
     } catch (err) {
       handleApiError(err);
     }
   };
+
+  const isAdmin = userRole === 'ADMIN';
+  const canAccessHub = isAdmin || permissions.acessarHub;
+  const canAccessOcorrencias =
+    isAdmin || permissions.visualizarOcorrencias || permissions.registrarOcorrencias;
+  const canAccessConvocacoes = isAdmin || permissions.gerenciarConvocacoes;
+  const canAccessAtrasos = isAdmin || permissions.registrarAtrasos;
+  const canAccessAlertas =
+    isAdmin ||
+    permissions.acessarCentralAlertas ||
+    permissions.resetarAlertas ||
+    permissions.encaminharConselhoTutelar;
+  const canAccessEstatisticas = isAdmin || permissions.visualizarEstatisticas;
+  const canAccessCarometro = isAdmin || permissions.visualizarCarometro;
+  const canAccessRegimento = isAdmin || permissions.visualizarRegimento;
+  const canAccessCalendario =
+    isAdmin || permissions.visualizarCalendario || permissions.gerenciarCalendario;
+  const canAccessEstudantes =
+    isAdmin ||
+    permissions.acessarEstudantes ||
+    permissions.visualizarAcompanhamentoSetorial ||
+    permissions.gerenciarAcompanhamentoSetorial;
+  const canAccessAdmin = isAdmin || permissions.acessarAdministracao;
+
+  useEffect(() => {
+    if (!hasSelectedShift || !isAuthorized) return;
+    const allowedMap: Record<ActiveModule, boolean> = {
+      hub: canAccessHub,
+      ocorrencias: canAccessOcorrencias,
+      convocacoes: canAccessConvocacoes,
+      atrasos: canAccessAtrasos,
+      alertas: canAccessAlertas,
+      estatisticas: canAccessEstatisticas,
+      carometro: canAccessCarometro,
+      regimento: canAccessRegimento,
+      calendario: canAccessCalendario,
+      espacos: true,
+      armarios: true,
+      estudantes: canAccessEstudantes,
+      admin: canAccessAdmin,
+    };
+    if (!allowedMap[activeModule]) {
+      const order: ActiveModule[] = [
+        'hub',
+        'ocorrencias',
+        'convocacoes',
+        'atrasos',
+        'alertas',
+        'estudantes',
+        'carometro',
+        'estatisticas',
+        'regimento',
+        'calendario',
+        'espacos',
+        'armarios',
+        'admin',
+      ];
+      const fallback = order.find((m) => allowedMap[m]) || 'espacos';
+      setActiveModule(fallback);
+    }
+  }, [
+    hasSelectedShift,
+    isAuthorized,
+    activeModule,
+    canAccessHub,
+    canAccessOcorrencias,
+    canAccessConvocacoes,
+    canAccessAtrasos,
+    canAccessAlertas,
+    canAccessEstatisticas,
+    canAccessCarometro,
+    canAccessRegimento,
+    canAccessCalendario,
+    canAccessEstudantes,
+    canAccessAdmin,
+  ]);
 
   // ============================================================================
   // RENDER
@@ -2185,23 +2555,34 @@ export default function App() {
     );
   }
 
+  // Seleção imediata de turno após login na mesma tela central
+  if (!hasSelectedShift) {
+    return (
+      <LoginScreen
+        isLoggingIn={false}
+        errorMessage={authError}
+        onLogin={handleLogin}
+        authenticatedUser={{
+          displayName: userDisplayName,
+          email: session.email,
+        }}
+        selectingShift={selectingShift}
+        onSelectShift={handleSelectShiftAfterLogin}
+        onSwitchAccount={handleLogout}
+      />
+    );
+  }
+
   const configuredSpaces =
     config.espacosAlternativos && config.espacosAlternativos.length > 0
       ? config.espacosAlternativos
       : DEFAULT_SPACES;
-
-  const canAccessEstudantes =
-    userRole === 'ADMIN' ||
-    permissions.visualizarAcompanhamentoSetorial ||
-    permissions.gerenciarAcompanhamentoSetorial;
 
   return (
     <AppShell
       activeModule={activeModule}
       onSelectModule={setActiveModule}
       anoLetivo={anoLetivo}
-      availableYears={config.years}
-      onChangeAno={handleChangeAno}
       turno={turno}
       onChangeTurno={handleChangeTurno}
       alertCount={activeAlertCount}
@@ -2227,7 +2608,7 @@ export default function App() {
         </div>
       )}
 
-      {activeModule === 'hub' && (
+      {activeModule === 'hub' && canAccessHub && (
         <HubHome
           anoLetivo={anoLetivo}
           turno={turno}
@@ -2243,7 +2624,7 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'ocorrencias' && (
+      {activeModule === 'ocorrencias' && canAccessOcorrencias && (
         <OccurrencesModule
           anoLetivo={anoLetivo}
           turno={turno}
@@ -2263,7 +2644,7 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'convocacoes' && (
+      {activeModule === 'convocacoes' && canAccessConvocacoes && (
         <ConvocacoesModule
           anoLetivo={anoLetivo}
           activeTurno={turno}
@@ -2281,7 +2662,7 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'atrasos' && (
+      {activeModule === 'atrasos' && canAccessAtrasos && (
         <AtrasosModule
           anoLetivo={anoLetivo}
           turno={turno}
@@ -2297,7 +2678,7 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'alertas' && (
+      {activeModule === 'alertas' && canAccessAlertas && (
         <AlertsCenterModule
           anoLetivo={anoLetivo}
           turno={turno}
@@ -2318,7 +2699,7 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'carometro' && (
+      {activeModule === 'carometro' && canAccessCarometro && (
         <CarometroModule
           anoLetivo={anoLetivo}
           turno={turno}
@@ -2327,17 +2708,16 @@ export default function App() {
           students={currentBundle.students}
           alertThreshold={alertThreshold}
           userRole={userRole}
+          permissions={permissions}
           getEffectiveAlertCount={getEffectiveAlertCount}
           onUploadCarometroPhotos={handleUploadCarometroPhotos}
           onOpenDossier={handleOpenDossier}
         />
       )}
 
-      {activeModule === 'estatisticas' && (
+      {activeModule === 'estatisticas' && canAccessEstatisticas && (
         <StatisticsModule
           anoLetivo={anoLetivo}
-          availableYears={config.years}
-          onChangeAno={handleChangeAno}
           activeTurno={turno}
           matutinoStudents={matutinoBundle.students}
           matutinoOccurrences={matutinoBundle.occurrences}
@@ -2355,11 +2735,12 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'regimento' && <RegimentoModule />}
+      {activeModule === 'regimento' && canAccessRegimento && <RegimentoModule />}
 
-      {activeModule === 'calendario' && (
+      {activeModule === 'calendario' && canAccessCalendario && (
         <CalendarModule
           anoLetivo={anoLetivo}
+          activeTurno={turno}
           events={config.calendarEvents}
           userDisplayName={userDisplayName}
           userRole={userRole}
@@ -2407,12 +2788,14 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'admin' && userRole === 'ADMIN' && (
+      {activeModule === 'admin' && canAccessAdmin && (
         <AdminPanelModule
           config={config}
           currentAdminEmail={session.email}
           anoLetivo={anoLetivo}
           auditLogs={currentBundle.auditLogs}
+          systemAuditLogs={systemAuditLogs}
+          onChangeAno={handleChangeAno}
           onSaveConfig={handleSaveConfig}
           onCreateYear={handleCreateYear}
           onDeleteYear={handleDeleteYear}

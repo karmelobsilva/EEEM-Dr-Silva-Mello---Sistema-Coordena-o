@@ -1,11 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Building2,
   CalendarPlus,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
+  FilterX,
   History,
   Plus,
+  Search,
   ShieldCheck,
   Trash2,
   UserCog,
@@ -15,7 +19,10 @@ import {
 import {
   AlertResetLog,
   DEFAULT_USER_PERMISSIONS,
+  FULL_ADMIN_PERMISSIONS,
   SpaceResource,
+  SystemAuditActionType,
+  SystemAuditEntry,
   SystemConfig,
   SystemUser,
   UserPermissions,
@@ -30,30 +37,108 @@ interface AdminPanelModuleProps {
   currentAdminEmail: string;
   anoLetivo: string;
   auditLogs: AlertResetLog[];
+  systemAuditLogs: SystemAuditEntry[];
+  onChangeAno: (year: string) => Promise<void> | void;
   onSaveConfig: (nextConfig: SystemConfig) => Promise<void>;
   onCreateYear: (year: string) => Promise<void>;
   onDeleteYear: (year: string) => Promise<void>;
 }
 
 const PERMISSION_LABELS: Array<{ key: keyof UserPermissions; label: string }> = [
+  { key: 'acessarHub', label: 'Hub Institucional' },
+  { key: 'acessarEstudantes', label: 'Estudantes' },
+  {
+    key: 'gerenciarAcompanhamentoSetorial',
+    label: 'Gerenciar Acompanhamentos (APOIE/AEE/PEDAGÓGICO)',
+  },
+  {
+    key: 'visualizarAcompanhamentoSetorial',
+    label: 'Ver Acompanhamento Setorial',
+  },
+  { key: 'visualizarFichaIndividual', label: 'Ficha Individual' },
   { key: 'visualizarOcorrencias', label: 'Visualizar Ocorrências' },
-  { key: 'registrarOcorrencias', label: 'Registrar Ocorrências' },
-  { key: 'visualizarCarometro', label: 'Visualizar Carômetro' },
+  {
+    key: 'registrarOcorrencias',
+    label: 'Registrar Ocorrências / Suspensões',
+  },
+  { key: 'registrarAtrasos', label: 'Atrasos' },
+  { key: 'gerenciarConvocacoes', label: 'Convocações e Agenda' },
+  { key: 'acessarCentralAlertas', label: 'Central de Alertas' },
   { key: 'resetarAlertas', label: 'Resolver / Resetar Alertas' },
+  {
+    key: 'encaminharConselhoTutelar',
+    label: 'Encaminhamento ao Conselho Tutelar',
+  },
+  { key: 'visualizarCalendario', label: 'Calendário' },
+  { key: 'gerenciarCalendario', label: 'Gerenciar Eventos do Calendário' },
+  { key: 'visualizarEstatisticas', label: 'Estatísticas' },
   { key: 'exportarRelatorios', label: 'Exportar Relatórios' },
-  { key: 'gerenciarCalendario', label: 'Gerenciar Calendário' },
+  { key: 'visualizarRegimento', label: 'Regimento' },
+  { key: 'visualizarCarometro', label: 'Visualizar Carômetro' },
   { key: 'pode_reservar_espacos', label: 'Reservar Espaços' },
-  { key: 'visualizarAcompanhamentoSetorial', label: 'Ver Acompanhamento Setorial' },
-  { key: 'gerenciarAcompanhamentoSetorial', label: 'Gerenciar APOIE / AEE / Pedagógico' },
-  { key: 'gerenciarConvocacoes', label: 'Gerenciar Convocações e Agenda' },
-  { key: 'registrarAtrasos', label: 'Registrar Atrasos' },
+  { key: 'acessarAdministracao', label: 'Administração' },
 ];
+
+const ACTION_TYPE_OPTIONS: Array<{
+  value: SystemAuditActionType;
+  label: string;
+  badgeClass: string;
+}> = [
+  {
+    value: 'IMPORTACAO_ESTUDANTES',
+    label: 'Importação de Estudantes',
+    badgeClass: 'bg-sky-50 text-sky-900 border-sky-200',
+  },
+  {
+    value: 'REGISTRO_OCORRENCIA',
+    label: 'Registro de Ocorrência',
+    badgeClass: 'bg-amber-50 text-amber-900 border-amber-200',
+  },
+  {
+    value: 'EDICAO_SUSPENSAO',
+    label: 'Edição / Suspensão',
+    badgeClass: 'bg-orange-50 text-orange-900 border-orange-200',
+  },
+  {
+    value: 'REGISTRO_ATRASO',
+    label: 'Registro de Atraso',
+    badgeClass: 'bg-yellow-50 text-yellow-900 border-yellow-200',
+  },
+  {
+    value: 'CONVOCACAO_ATENDIMENTO',
+    label: 'Convocação / Atendimento',
+    badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-200',
+  },
+  {
+    value: 'ACOMPANHAMENTO_SETORIAL',
+    label: 'Acompanhamento Setorial',
+    badgeClass: 'bg-teal-50 text-teal-900 border-teal-200',
+  },
+  {
+    value: 'PERMISSOES_ANO_LETIVO',
+    label: 'Permissões / Ano Letivo',
+    badgeClass: 'bg-slate-100 text-[#1C2F57] border-slate-300',
+  },
+  {
+    value: 'ALERTA_ENCAMINHAMENTO',
+    label: 'Alertas e Encaminhamentos',
+    badgeClass: 'bg-red-50 text-[#DC2626] border-red-200',
+  },
+];
+
+const ACTION_BADGE_MAP: Record<SystemAuditActionType, string> = Object.fromEntries(
+  ACTION_TYPE_OPTIONS.map((o) => [o.value, o.badgeClass])
+) as Record<SystemAuditActionType, string>;
+
+const PAGE_SIZE = 25;
 
 export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
   config,
   currentAdminEmail,
   anoLetivo,
   auditLogs,
+  systemAuditLogs,
+  onChangeAno,
   onSaveConfig,
   onCreateYear,
   onDeleteYear,
@@ -89,6 +174,111 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
   const [pendingNewYear, setPendingNewYear] = useState<string | null>(null);
   const [yearToDelete, setYearToDelete] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+
+  // Filtros do Log Auditável completo
+  const [auditDateFrom, setAuditDateFrom] = useState('');
+  const [auditDateTo, setAuditDateTo] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState<
+    SystemAuditActionType | 'TODAS'
+  >('TODAS');
+  const [auditUserSearch, setAuditUserSearch] = useState('');
+  const [auditPage, setAuditPage] = useState(1);
+  const [showAllAuditRows, setShowAllAuditRows] = useState(false);
+
+  const combinedAuditEntries = useMemo<SystemAuditEntry[]>(() => {
+    const linkedResetIds = new Set<string>();
+    const list: SystemAuditEntry[] = [];
+
+    for (const entry of systemAuditLogs) {
+      if (entry.legacyResetId) linkedResetIds.add(entry.legacyResetId);
+      list.push(entry);
+    }
+
+    for (const log of auditLogs) {
+      if (linkedResetIds.has(log.reset_id)) continue;
+      const cleanAuthor = log.administrador_responsavel
+        .replace(/\s*\([^)]*@[^)]*\)\s*/g, '')
+        .trim();
+      const tipoText = log.tipo_encaminhamento ? `${log.tipo_encaminhamento}: ` : '';
+      const dataText = log.data_atendimento
+        ? ` (Atendimento em ${formatDateBr(log.data_atendimento)})`
+        : '';
+      list.push({
+        id: `legacy-${log.reset_id}`,
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        actionLabel: 'Alertas e Encaminhamentos',
+        description: `${tipoText}${log.justificativa}${dataText} [Contagem ciclo: ${log.contagem_anterior}]`,
+        actorName: cleanAuthor || 'Equipe Gestora',
+        actorEmail: '',
+        turno: log.turno,
+        anoLetivo: log.ano_letivo,
+        studentName: log.student_name,
+        turma: log.turma,
+        legacyResetId: log.reset_id,
+        timestamp: log.reset_at,
+      });
+    }
+
+    return list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }, [systemAuditLogs, auditLogs]);
+
+  const filteredAuditEntries = useMemo(() => {
+    const q = auditUserSearch.trim().toLowerCase();
+    return combinedAuditEntries.filter((entry) => {
+      const isoDay = entry.timestamp.slice(0, 10);
+      if (auditDateFrom && isoDay < auditDateFrom) return false;
+      if (auditDateTo && isoDay > auditDateTo) return false;
+      if (auditActionFilter !== 'TODAS' && entry.actionType !== auditActionFilter) {
+        return false;
+      }
+      if (q) {
+        const haystack = [
+          entry.actorName,
+          entry.actorEmail,
+          entry.studentName || '',
+          entry.turma || '',
+          entry.description,
+          entry.actionLabel,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    combinedAuditEntries,
+    auditDateFrom,
+    auditDateTo,
+    auditActionFilter,
+    auditUserSearch,
+  ]);
+
+  const totalAuditPages = Math.max(
+    1,
+    Math.ceil(filteredAuditEntries.length / PAGE_SIZE)
+  );
+  const safeAuditPage = Math.min(auditPage, totalAuditPages);
+  const displayedAuditEntries = useMemo(() => {
+    if (showAllAuditRows) return filteredAuditEntries;
+    const start = (safeAuditPage - 1) * PAGE_SIZE;
+    return filteredAuditEntries.slice(start, start + PAGE_SIZE);
+  }, [filteredAuditEntries, showAllAuditRows, safeAuditPage]);
+
+  const hasActiveAuditFilters = Boolean(
+    auditDateFrom ||
+      auditDateTo ||
+      auditActionFilter !== 'TODAS' ||
+      auditUserSearch.trim()
+  );
+
+  const handleClearAuditFilters = () => {
+    setAuditDateFrom('');
+    setAuditDateTo('');
+    setAuditActionFilter('TODAS');
+    setAuditUserSearch('');
+    setAuditPage(1);
+  };
 
   const configuredSpaces: SpaceResource[] =
     config.espacosAlternativos && config.espacosAlternativos.length > 0
@@ -434,7 +624,30 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wide text-[#1C2F57]">
+                Permissões Individuais por Módulo e Ferramenta
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewUserPerms({ ...FULL_ADMIN_PERMISSIONS })}
+                  className="text-[11px] font-semibold text-[#1C2F57] hover:underline"
+                >
+                  Marcar todas
+                </button>
+                <span className="text-slate-300">|</span>
+                <button
+                  type="button"
+                  onClick={() => setNewUserPerms({ ...DEFAULT_USER_PERMISSIONS })}
+                  className="text-[11px] font-semibold text-[#475569] hover:underline"
+                >
+                  Restaurar padrão
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {PERMISSION_LABELS.map((p) => (
                 <label
                   key={p.key}
@@ -442,16 +655,16 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
                 >
                   <input
                     type="checkbox"
-                    checked={newUserPerms[p.key]}
+                    checked={Boolean(newUserPerms[p.key])}
                     onChange={(e) =>
                       setNewUserPerms((prev) => ({
                         ...prev,
                         [p.key]: e.target.checked,
                       }))
                     }
-                    className="h-3.5 w-3.5 accent-[#1C2F57]"
+                    className="h-3.5 w-3.5 accent-[#1C2F57] shrink-0"
                   />
-                  <span>{p.label}</span>
+                  <span className="leading-tight">{p.label}</span>
                 </label>
               ))}
             </div>
@@ -709,29 +922,42 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
             {config.years.map((yr) => (
               <div
                 key={yr}
-                className="flex items-center justify-between py-2.5 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
               >
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-sm font-bold text-[#1C2F57]">
                     {yr}
                   </span>
                   {yr === anoLetivo && (
-                    <span className="text-[11px] font-semibold text-[#F08A1D]">
-                      · Em exibição
+                    <span className="rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-[#B45309]">
+                      Ano letivo ativo no sistema
                     </span>
                   )}
                 </div>
 
-                {config.years.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setYearToDelete(yr)}
-                    className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-xs font-semibold text-[#DC2626] hover:bg-red-50"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>Excluir Ano</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {yr !== anoLetivo && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeAno(yr)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#1C2F57]/30 bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#1C2F57] hover:bg-[#1C2F57] hover:text-white transition-colors"
+                    >
+                      <Check className="h-3 w-3" />
+                      <span>Selecionar Ano</span>
+                    </button>
+                  )}
+
+                  {config.years.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setYearToDelete(yr)}
+                      className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-xs font-semibold text-[#DC2626] hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Excluir Ano</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -775,77 +1001,236 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
         </section>
       </div>
 
-      {/* Auditoria de Resets e Encaminhamentos */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
-        <div className="flex items-center gap-2.5 border-b border-[#E2E8F0] pb-4">
-          <History className="h-5 w-5 text-[#1C2F57]" />
-          <div>
-            <h2 className="font-display text-base font-bold text-[#0F172A]">
-              Log Auditável de Resets &amp; Encaminhamentos ({auditLogs.length})
-            </h2>
-            <p className="text-xs text-[#475569]">
-              Registros gravados em{' '}
-              <span className="font-mono">log_auditoria_alertas.json</span> no
-              ano letivo {anoLetivo}.
-            </p>
+      {/* Auditoria Completa do Sistema */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+        <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5">
+            <History className="h-5 w-5 text-[#1C2F57]" />
+            <div>
+              <h2 className="font-display text-base font-bold text-[#0F172A]">
+                Log Auditável do Sistema ({filteredAuditEntries.length}
+                {hasActiveAuditFilters ? ` de ${combinedAuditEntries.length}` : ''} registros)
+              </h2>
+              <p className="text-xs text-[#475569]">
+                Histórico completo gravado no Google Drive (
+                <span className="font-mono">log_auditoria_sistema.json</span> e{' '}
+                <span className="font-mono">log_auditoria_alertas.json</span>).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAllAuditRows((prev) => !prev);
+                setAuditPage(1);
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                showAllAuditRows
+                  ? 'border-[#1C2F57] bg-[#1C2F57] text-white'
+                  : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#1C2F57] hover:bg-slate-100'
+              }`}
+            >
+              {showAllAuditRows
+                ? 'Ativar Paginação (25/pág)'
+                : `Exibir todos (${filteredAuditEntries.length})`}
+            </button>
           </div>
         </div>
 
-        {auditLogs.length === 0 ? (
+        {/* Barra de Filtros */}
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 sm:grid-cols-2 lg:grid-cols-12">
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-semibold text-[#475569]">
+              Data Inicial
+            </label>
+            <input
+              type="date"
+              value={auditDateFrom}
+              onChange={(e) => {
+                setAuditDateFrom(e.target.value);
+                setAuditPage(1);
+              }}
+              className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
+            />
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="block text-[11px] font-semibold text-[#475569]">
+              Data Final
+            </label>
+            <input
+              type="date"
+              value={auditDateTo}
+              onChange={(e) => {
+                setAuditDateTo(e.target.value);
+                setAuditPage(1);
+              }}
+              className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
+            />
+          </div>
+
+          <div className="lg:col-span-3">
+            <label className="block text-[11px] font-semibold text-[#475569]">
+              Tipo de Ação
+            </label>
+            <select
+              value={auditActionFilter}
+              onChange={(e) => {
+                setAuditActionFilter(
+                  e.target.value as SystemAuditActionType | 'TODAS'
+                );
+                setAuditPage(1);
+              }}
+              className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#0F172A]"
+            >
+              <option value="TODAS">Todas as ações</option>
+              {ACTION_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-3">
+            <label className="block text-[11px] font-semibold text-[#475569]">
+              Usuário, Estudante ou Descrição
+            </label>
+            <div className="relative mt-1">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={auditUserSearch}
+                onChange={(e) => {
+                  setAuditUserSearch(e.target.value);
+                  setAuditPage(1);
+                }}
+                placeholder="Filtrar por servidor, e-mail ou aluno..."
+                className="w-full rounded-lg border border-[#E2E8F0] bg-white pl-8 pr-3 py-1.5 text-xs text-[#0F172A]"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-end lg:col-span-2">
+            <button
+              type="button"
+              disabled={!hasActiveAuditFilters}
+              onClick={handleClearAuditFilters}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-100 disabled:opacity-40"
+            >
+              <FilterX className="h-3.5 w-3.5 text-[#F08A1D]" />
+              <span>Limpar Filtros</span>
+            </button>
+          </div>
+        </div>
+
+        {filteredAuditEntries.length === 0 ? (
           <p className="py-8 text-center text-xs text-[#475569]">
-            Nenhum reset ou encaminhamento registrado neste turno/ano.
+            {combinedAuditEntries.length === 0
+              ? 'Nenhuma ação registrada no log auditável até o momento.'
+              : 'Nenhum registro encontrado para os filtros selecionados.'}
           </p>
         ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
-                <tr>
-                  <th className="px-3 py-2 font-semibold">Data/Hora</th>
-                  <th className="px-3 py-2 font-semibold">Estudante &amp; Turma</th>
-                  <th className="px-3 py-2 font-semibold">Contagem</th>
-                  <th className="px-3 py-2 font-semibold">Responsável</th>
-                  <th className="px-3 py-2 font-semibold">Encaminhamento / Justificativa</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E2E8F0]">
-                {auditLogs
-                  .slice()
-                  .sort((a, b) => b.reset_at.localeCompare(a.reset_at))
-                  .map((log) => {
-                    const cleanAuthor = log.administrador_responsavel
-                      .replace(/\s*\([^)]*@[^)]*\)\s*/g, '')
-                      .trim();
+          <>
+            <div className="max-h-[560px] overflow-auto rounded-lg border border-[#E2E8F0]">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 z-10 border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
+                  <tr>
+                    <th className="px-3 py-2.5 font-semibold">Data / Hora</th>
+                    <th className="px-3 py-2.5 font-semibold">Ação</th>
+                    <th className="px-3 py-2.5 font-semibold">Usuário Responsável</th>
+                    <th className="px-3 py-2.5 font-semibold">Estudante / Contexto</th>
+                    <th className="px-3 py-2.5 font-semibold">Detalhes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0] bg-white">
+                  {displayedAuditEntries.map((entry) => {
+                    const badgeStyle =
+                      ACTION_BADGE_MAP[entry.actionType] ||
+                      'bg-slate-100 text-slate-800 border-slate-200';
                     return (
-                      <tr key={log.reset_id}>
-                        <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap">
-                          {formatDateTimeBr(log.reset_at)}
+                      <tr key={entry.id} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-mono tabular-nums whitespace-nowrap text-[#475569]">
+                          {formatDateTimeBr(entry.timestamp)}
                         </td>
-                        <td className="px-3 py-2.5 font-medium text-[#0F172A]">
-                          {log.student_name} · {log.turma}
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badgeStyle}`}
+                          >
+                            {entry.actionLabel}
+                          </span>
                         </td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-[#DC2626] tabular-nums">
-                          {log.contagem_anterior}
-                        </td>
-                        <td className="px-3 py-2.5 text-[#475569]">
-                          {cleanAuthor}
+                        <td className="px-3 py-2.5">
+                          <p className="font-semibold text-[#0F172A]">
+                            {entry.actorName}
+                          </p>
+                          {entry.actorEmail && (
+                            <p className="text-[11px] text-[#64748B]">
+                              {entry.actorEmail}
+                            </p>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-[#0F172A]">
-                          {log.tipo_encaminhamento && (
-                            <span className="block font-semibold text-[#1C2F57]">
-                              {log.tipo_encaminhamento}
-                              {log.data_atendimento
-                                ? ` (${formatDateBr(log.data_atendimento)})`
-                                : ''}
-                            </span>
+                          {entry.studentName ? (
+                            <p className="font-medium">
+                              {entry.studentName}
+                              {entry.turma ? ` · ${entry.turma}` : ''}
+                            </p>
+                          ) : (
+                            <p className="text-[#64748B]">Sistema / Geral</p>
                           )}
-                          <span>{log.justificativa}</span>
+                          {(entry.anoLetivo || entry.turno) && (
+                            <p className="text-[11px] text-[#64748B]">
+                              {[entry.anoLetivo, entry.turno]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#0F172A]">
+                          {entry.description}
                         </td>
                       </tr>
                     );
                   })}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+
+            {!showAllAuditRows && totalAuditPages > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs text-[#475569]">
+                <span>
+                  Página <strong className="text-[#0F172A]">{safeAuditPage}</strong> de{' '}
+                  <strong className="text-[#0F172A]">{totalAuditPages}</strong> · Exibindo{' '}
+                  {displayedAuditEntries.length} de {filteredAuditEntries.length} registros
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeAuditPage <= 1}
+                    onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-3 py-1.5 font-semibold text-[#1C2F57] hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>Anterior</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeAuditPage >= totalAuditPages}
+                    onClick={() =>
+                      setAuditPage((p) => Math.min(totalAuditPages, p + 1))
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-3 py-1.5 font-semibold text-[#1C2F57] hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <span>Próxima</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </section>
 

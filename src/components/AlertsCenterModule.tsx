@@ -112,6 +112,10 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
   onOpenDossier,
 }) => {
   const canResolve = userRole === 'ADMIN' || permissions.resetarAlertas;
+  const canForwardConselho =
+    userRole === 'ADMIN' || permissions.encaminharConselhoTutelar;
+  const canViewDossier =
+    userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
 
   const [search, setSearch] = useState('');
   const [targetStudent, setTargetStudent] = useState<Student | null>(null);
@@ -337,35 +341,37 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onOpenDossier(student)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-[#F08A1D]" />
-                        <span>Abrir Dossiê</span>
-                      </button>
+                      {canViewDossier && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDossier(student)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <FileText className="h-3.5 w-3.5 text-[#F08A1D]" />
+                          <span>Abrir Dossiê</span>
+                        </button>
+                      )}
 
                       {canResolve && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenModal(student)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap"
-                          >
-                            <UserCheck className="h-3.5 w-3.5 text-[#F08A1D]" />
-                            <span>Registrar Encaminhamento</span>
-                          </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenModal(student)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap"
+                        >
+                          <UserCheck className="h-3.5 w-3.5 text-[#F08A1D]" />
+                          <span>Registrar Encaminhamento</span>
+                        </button>
+                      )}
 
-                          <button
-                            type="button"
-                            onClick={() => handleOpenConselhoModal(student)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-red-50 whitespace-nowrap"
-                          >
-                            <Gavel className="h-3.5 w-3.5" />
-                            <span>Encaminhar ao Conselho Tutelar</span>
-                          </button>
-                        </>
+                      {canForwardConselho && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenConselhoModal(student)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-red-50 whitespace-nowrap"
+                        >
+                          <Gavel className="h-3.5 w-3.5" />
+                          <span>Encaminhar ao Conselho Tutelar</span>
+                        </button>
                       )}
                     </div>
                   </div>

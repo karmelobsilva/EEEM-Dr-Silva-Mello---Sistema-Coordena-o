@@ -160,6 +160,10 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   onOpenDossierById,
 }) => {
   const canManage = userRole === 'ADMIN' || permissions.gerenciarConvocacoes;
+  const canForwardConselho =
+    userRole === 'ADMIN' || permissions.encaminharConselhoTutelar;
+  const canViewDossier =
+    userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
   const todayIso = getTodayIso();
   const nowHm = getNowHm();
 
@@ -259,12 +263,20 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
     return list;
   }, [selectedStudent]);
 
+  const shiftConvocacoes = useMemo(() => {
+    return convocacoes.filter(
+      (c) =>
+        (!c.student_turno || c.student_turno === activeTurno) &&
+        (!c.ano_letivo || c.ano_letivo === anoLetivo)
+    );
+  }, [convocacoes, activeTurno, anoLetivo]);
+
   // Alertas de agendamentos atrasados
   const overdueConvocacoes = useMemo(() => {
-    return convocacoes
+    return shiftConvocacoes
       .filter((c) => isAppointmentOverdue(c, todayIso, nowHm))
       .sort((a, b) => (a.dataAtendimento || '').localeCompare(b.dataAtendimento || ''));
-  }, [convocacoes, todayIso, nowHm]);
+  }, [shiftConvocacoes, todayIso, nowHm]);
 
   // Criar nova convocação
   const handleCreateConvocacao = async (e: React.FormEvent) => {
@@ -384,7 +396,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
 
   // Encaminhar convocação sem comparecimento/resposta ao Conselho Tutelar
   const handleConfirmForwardConselho = async (record: ConvocacaoRecord) => {
-    if (!canManage) return;
+    if (!canForwardConselho) return;
     setIsSaving(true);
     try {
       const now = new Date().toISOString();
@@ -462,7 +474,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   // Lista filtrada
   const filteredConvocacoes = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
-    return convocacoes
+    return shiftConvocacoes
       .filter((c) => {
         if (statusFilter === 'ATIVAS') {
           return c.status !== 'CONCLUIDA' && c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR';
@@ -495,7 +507,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
         );
       });
   }, [
-    convocacoes,
+    shiftConvocacoes,
     statusFilter,
     setorFilter,
     listTurnoFilter,
@@ -507,12 +519,12 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
 
   // Datas do calendário (Semana vs Mês)
   const scheduledRecords = useMemo(() => {
-    return convocacoes.filter(
+    return shiftConvocacoes.filter(
       (c) =>
         Boolean(c.dataAtendimento) &&
         (calendarTurnoFilter === 'TODOS' ? true : c.turnoAgenda === calendarTurnoFilter)
     );
-  }, [convocacoes, calendarTurnoFilter]);
+  }, [shiftConvocacoes, calendarTurnoFilter]);
 
   const scheduledByDate = useMemo(() => {
     const map = new Map<string, ConvocacaoRecord[]>();
@@ -630,14 +642,16 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                       {item.turma} · Turno {item.turnoAgenda} · Resp.: {item.responsavelConvocado}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenDossierById(item.student_id)}
-                    title="Abrir Ficha Individual do Estudante"
-                    className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100 shrink-0"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                  </button>
+                  {canViewDossier && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDossierById(item.student_id)}
+                      title="Abrir Ficha Individual do Estudante"
+                      className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100 shrink-0"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 border-t border-red-100 pt-2">
@@ -1077,7 +1091,9 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                     key={ev.id}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onOpenDossierById(ev.student_id);
+                                      if (canViewDossier) {
+                                        onOpenDossierById(ev.student_id);
+                                      }
                                     }}
                                     className={`rounded-md border p-1.5 text-[10px] leading-tight transition-colors ${
                                       ev.status === 'CONCLUIDA'
@@ -1247,14 +1263,16 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                   <span className="truncate">{ev.responsavelConvocado}</span>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => onOpenDossierById(ev.student_id)}
-                                title="Abrir Ficha Individual"
-                                className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100 shrink-0"
-                              >
-                                <FileText className="h-3.5 w-3.5" />
-                              </button>
+                              {canViewDossier && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenDossierById(ev.student_id)}
+                                  title="Abrir Ficha Individual"
+                                  className="rounded-md border border-[#E2E8F0] p-1.5 text-[#1C2F57] hover:bg-slate-100 shrink-0"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           ))
                         )}
@@ -1433,15 +1451,17 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                         <span className="text-xs font-medium text-[#475569]">
                           · {c.turma} ({c.student_turno})
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => onOpenDossierById(c.student_id)}
-                          title="Abrir Ficha Individual do Estudante"
-                          className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-semibold text-[#1C2F57] hover:bg-slate-100"
-                        >
-                          <FileText className="h-3 w-3 text-[#F08A1D]" />
-                          <span>Ficha Individual</span>
-                        </button>
+                        {canViewDossier && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenDossierById(c.student_id)}
+                            title="Abrir Ficha Individual do Estudante"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-semibold text-[#1C2F57] hover:bg-slate-100"
+                          >
+                            <FileText className="h-3 w-3 text-[#F08A1D]" />
+                            <span>Ficha Individual</span>
+                          </button>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#475569]">
@@ -1469,68 +1489,76 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                     </div>
 
                     {/* Ações do card */}
-                    {canManage && (
+                    {(canManage || canForwardConselho) && (
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {c.status !== 'CONCLUIDA' &&
                           c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR' && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  isEditing
-                                    ? setEditingScheduleId(null)
-                                    : startEditingSchedule(c)
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
-                              >
-                                <CalendarClock className="h-3.5 w-3.5 text-[#F08A1D]" />
-                                <span>
-                                  {c.dataAtendimento
-                                    ? 'Editar Data / Horário'
-                                    : 'Agendar Atendimento'}
-                                </span>
-                              </button>
+                              {canManage && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      isEditing
+                                        ? setEditingScheduleId(null)
+                                        : startEditingSchedule(c)
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
+                                  >
+                                    <CalendarClock className="h-3.5 w-3.5 text-[#F08A1D]" />
+                                    <span>
+                                      {c.dataAtendimento
+                                        ? 'Editar Data / Horário'
+                                        : 'Agendar Atendimento'}
+                                    </span>
+                                  </button>
 
-                              <button
-                                type="button"
-                                disabled={isSaving}
-                                onClick={() => handleMarkConcluida(c)}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                              >
-                                <UserCheck className="h-3.5 w-3.5" />
-                                <span>Atendimento Concluído</span>
-                              </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => handleMarkConcluida(c)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                    <span>Atendimento Concluído</span>
+                                  </button>
 
-                              <button
-                                type="button"
-                                disabled={isSaving}
-                                onClick={() => handleMarkNaoCompareceu(c)}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-[#DC2626] hover:bg-red-100 disabled:opacity-50"
-                              >
-                                <UserX className="h-3.5 w-3.5" />
-                                <span>Não Compareceu</span>
-                              </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => handleMarkNaoCompareceu(c)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-[#DC2626] hover:bg-red-100 disabled:opacity-50"
+                                  >
+                                    <UserX className="h-3.5 w-3.5" />
+                                    <span>Não Compareceu</span>
+                                  </button>
+                                </>
+                              )}
 
-                              <button
-                                type="button"
-                                disabled={isSaving}
-                                onClick={() => setPendingConselhoRecord(c)}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2F57]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-[#1C2F57]/5 disabled:opacity-50"
-                              >
-                                <Gavel className="h-3.5 w-3.5 text-[#F08A1D]" />
-                                <span>Encaminhar ao Conselho Tutelar</span>
-                              </button>
+                              {canForwardConselho && (
+                                <button
+                                  type="button"
+                                  disabled={isSaving}
+                                  onClick={() => setPendingConselhoRecord(c)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2F57]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-[#1C2F57]/5 disabled:opacity-50"
+                                >
+                                  <Gavel className="h-3.5 w-3.5 text-[#F08A1D]" />
+                                  <span>Encaminhar ao Conselho Tutelar</span>
+                                </button>
+                              )}
                             </>
                           )}
 
-                        <button
-                          type="button"
-                          onClick={() => setPendingDelete(c)}
-                          title="Excluir convocação"
-                          className="rounded-lg border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDelete(c)}
+                            title="Excluir convocação"
+                            className="rounded-lg border border-[#E2E8F0] p-1.5 text-[#DC2626] hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

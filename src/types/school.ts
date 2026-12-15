@@ -18,45 +18,72 @@ export type ConvocacaoStatus =
   | 'ENCAMINHADA_CONSELHO_TUTELAR';
 
 export interface UserPermissions {
-  visualizarOcorrencias: boolean;
-  registrarOcorrencias: boolean;
-  visualizarCarometro: boolean;
-  resetarAlertas: boolean;
-  exportarRelatorios: boolean;
-  gerenciarCalendario: boolean;
-  pode_reservar_espacos: boolean;
+  acessarHub: boolean;
+  acessarEstudantes: boolean;
   visualizarAcompanhamentoSetorial: boolean;
   gerenciarAcompanhamentoSetorial: boolean;
-  gerenciarConvocacoes: boolean;
+  visualizarFichaIndividual: boolean;
+  visualizarOcorrencias: boolean;
+  registrarOcorrencias: boolean;
   registrarAtrasos: boolean;
+  gerenciarConvocacoes: boolean;
+  acessarCentralAlertas: boolean;
+  resetarAlertas: boolean;
+  encaminharConselhoTutelar: boolean;
+  visualizarCalendario: boolean;
+  gerenciarCalendario: boolean;
+  visualizarEstatisticas: boolean;
+  exportarRelatorios: boolean;
+  visualizarRegimento: boolean;
+  visualizarCarometro: boolean;
+  pode_reservar_espacos: boolean;
+  acessarAdministracao: boolean;
 }
 
 export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
-  visualizarOcorrencias: true,
-  registrarOcorrencias: false,
-  visualizarCarometro: true,
-  resetarAlertas: false,
-  exportarRelatorios: true,
-  gerenciarCalendario: false,
-  pode_reservar_espacos: false,
+  acessarHub: true,
+  acessarEstudantes: false,
   visualizarAcompanhamentoSetorial: false,
   gerenciarAcompanhamentoSetorial: false,
-  gerenciarConvocacoes: true,
+  visualizarFichaIndividual: true,
+  visualizarOcorrencias: true,
+  registrarOcorrencias: false,
   registrarAtrasos: true,
+  gerenciarConvocacoes: true,
+  acessarCentralAlertas: true,
+  resetarAlertas: false,
+  encaminharConselhoTutelar: false,
+  visualizarCalendario: true,
+  gerenciarCalendario: false,
+  visualizarEstatisticas: true,
+  exportarRelatorios: true,
+  visualizarRegimento: true,
+  visualizarCarometro: true,
+  pode_reservar_espacos: false,
+  acessarAdministracao: false,
 };
 
 export const FULL_ADMIN_PERMISSIONS: UserPermissions = {
-  visualizarOcorrencias: true,
-  registrarOcorrencias: true,
-  visualizarCarometro: true,
-  resetarAlertas: true,
-  exportarRelatorios: true,
-  gerenciarCalendario: true,
-  pode_reservar_espacos: true,
+  acessarHub: true,
+  acessarEstudantes: true,
   visualizarAcompanhamentoSetorial: true,
   gerenciarAcompanhamentoSetorial: true,
-  gerenciarConvocacoes: true,
+  visualizarFichaIndividual: true,
+  visualizarOcorrencias: true,
+  registrarOcorrencias: true,
   registrarAtrasos: true,
+  gerenciarConvocacoes: true,
+  acessarCentralAlertas: true,
+  resetarAlertas: true,
+  encaminharConselhoTutelar: true,
+  visualizarCalendario: true,
+  gerenciarCalendario: true,
+  visualizarEstatisticas: true,
+  exportarRelatorios: true,
+  visualizarRegimento: true,
+  visualizarCarometro: true,
+  pode_reservar_espacos: true,
+  acessarAdministracao: true,
 };
 
 export interface SystemUser {
@@ -261,11 +288,37 @@ export interface DriveShiftIds {
   turmaFolderIds: Record<string, string>;
 }
 
+export type SystemAuditActionType =
+  | 'IMPORTACAO_ESTUDANTES'
+  | 'REGISTRO_OCORRENCIA'
+  | 'EDICAO_SUSPENSAO'
+  | 'REGISTRO_ATRASO'
+  | 'CONVOCACAO_ATENDIMENTO'
+  | 'ACOMPANHAMENTO_SETORIAL'
+  | 'PERMISSOES_ANO_LETIVO'
+  | 'ALERTA_ENCAMINHAMENTO';
+
+export interface SystemAuditEntry {
+  id: string;
+  actionType: SystemAuditActionType;
+  actionLabel: string;
+  description: string;
+  actorName: string;
+  actorEmail: string;
+  turno?: Turno;
+  anoLetivo?: string;
+  studentName?: string;
+  turma?: string;
+  legacyResetId?: string;
+  timestamp: string;
+}
+
 export interface DriveWorkspaceContext {
   rootFolderId: string;
   configFileId: string;
   reservationsFileId?: string;
   convocacoesFileId?: string;
+  systemAuditFileId?: string;
   carometroFolderId?: string;
   yearFolderIds: Record<string, string>;
   shiftIds: Record<string, DriveShiftIds>; // key: `${ano}_${turno}`

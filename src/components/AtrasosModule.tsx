@@ -63,6 +63,8 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
   onOpenDossier,
 }) => {
   const canRegister = userRole === 'ADMIN' || permissions.registrarAtrasos;
+  const canViewDossier =
+    userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
   const todayIso = getTodayIso();
 
   // Passo 1: Data única no topo (pré-preenchida com hoje) + filtros
@@ -654,18 +656,20 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = historyStudent;
-                    setHistoryStudent(null);
-                    onOpenDossier(target);
-                  }}
-                  title="Abrir Ficha Individual"
-                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25"
-                >
-                  <FileText className="h-4 w-4" />
-                </button>
+                {canViewDossier && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = historyStudent;
+                      setHistoryStudent(null);
+                      onOpenDossier(target);
+                    }}
+                    title="Abrir Ficha Individual"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 text-white hover:bg-white/25"
+                  >
+                    <FileText className="h-4 w-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setHistoryStudent(null)}

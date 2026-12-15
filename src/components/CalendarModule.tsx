@@ -27,6 +27,7 @@ import { ConfirmDialog } from './ui/ConfirmDialog';
 
 interface CalendarModuleProps {
   anoLetivo: string;
+  activeTurno?: Turno;
   events: CalendarEvent[];
   userDisplayName: string;
   userRole: UserRole;
@@ -84,6 +85,7 @@ const OFFICIAL_CATEGORY_COLORS: Record<OfficialCalendarCategory, string> = {
 
 export const CalendarModule: React.FC<CalendarModuleProps> = ({
   anoLetivo,
+  activeTurno,
   events,
   userDisplayName,
   userRole,
@@ -107,7 +109,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
   const [date, setDate] = useState(`${anoLetivo}-03-01`);
   const [endDate, setEndDate] = useState('');
   const [category, setCategory] = useState<CalendarEventCategory>('CONSELHO');
-  const [turno, setTurno] = useState<Turno | 'Ambos'>('Ambos');
+  const [turno, setTurno] = useState<Turno | 'Ambos'>(activeTurno || 'Ambos');
   const [description, setDescription] = useState('');
 
   const [pendingNextEvents, setPendingNextEvents] = useState<{
@@ -134,9 +136,12 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
   const yearEvents = useMemo(() => {
     return events
       .filter((ev) => ev.anoLetivo === anoLetivo)
+      .filter((ev) =>
+        !activeTurno ? true : ev.turno === 'Ambos' || ev.turno === activeTurno
+      )
       .filter((ev) => (filterCat === 'TODAS' ? true : ev.category === filterCat))
       .sort((a, b) => a.date.localeCompare(b.date));
-  }, [events, anoLetivo, filterCat]);
+  }, [events, anoLetivo, activeTurno, filterCat]);
 
   const handleAddEvent = (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -34,8 +34,6 @@ import { formatDateBr } from '../lib/normalizers';
 
 interface StatisticsModuleProps {
   anoLetivo: string;
-  availableYears: string[];
-  onChangeAno: (ano: string) => void;
   activeTurno: Turno;
   matutinoStudents: Student[];
   matutinoOccurrences: Occurrence[];
@@ -92,8 +90,6 @@ const WEEKDAY_BUCKETS = [
 
 export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
   anoLetivo,
-  availableYears,
-  onChangeAno,
   activeTurno,
   matutinoStudents,
   matutinoOccurrences,
@@ -116,7 +112,15 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
 
+  useEffect(() => {
+    setFilterTurno(activeTurno);
+    setFilterTurma('TODAS');
+    setFilterStudentId('TODOS');
+  }, [activeTurno]);
+
   const canExport = userRole === 'ADMIN' || permissions.exportarRelatorios;
+  const canViewDossier =
+    userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
 
   const handleTurnoFilterChange = async (next: Turno | 'Ambos') => {
     setFilterTurno(next);
@@ -453,17 +457,12 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
             <label className="block text-[11px] font-semibold text-[#475569]">
               Ano Letivo
             </label>
-            <select
-              value={anoLetivo}
-              onChange={(e) => onChangeAno(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
+            <div
+              className="mt-1 flex items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs font-bold text-[#1C2F57] select-none"
+              title="A alteração do ano letivo é restrita à aba Administração"
             >
-              {availableYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+              {anoLetivo}
+            </div>
           </div>
 
           <div>
@@ -834,13 +833,19 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
                       {String(idx + 1).padStart(2, '0')}
                     </span>
                     <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => item.student && onOpenDossier(item.student)}
-                        className="truncate text-left text-xs font-semibold text-[#1C2F57] hover:underline block"
-                      >
-                        {item.student?.nome_completo}
-                      </button>
+                      {canViewDossier ? (
+                        <button
+                          type="button"
+                          onClick={() => item.student && onOpenDossier(item.student)}
+                          className="truncate text-left text-xs font-semibold text-[#1C2F57] hover:underline block"
+                        >
+                          {item.student?.nome_completo}
+                        </button>
+                      ) : (
+                        <span className="truncate text-left text-xs font-semibold text-[#1C2F57] block">
+                          {item.student?.nome_completo}
+                        </span>
+                      )}
                       <p className="text-[11px] text-[#475569]">
                         {item.student?.turma} · {item.student?.turno}
                       </p>

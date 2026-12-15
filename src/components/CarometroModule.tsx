@@ -11,7 +11,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { Student, Turno, UserRole } from '../types/school';
+import { Student, Turno, UserPermissions, UserRole } from '../types/school';
 import {
   normalizeComparableName,
   sanitizeExternalUrl,
@@ -43,6 +43,7 @@ interface CarometroModuleProps {
   students: Student[];
   alertThreshold: number;
   userRole: UserRole;
+  permissions: UserPermissions;
   getEffectiveAlertCount: (studentId: string) => number;
   onUploadCarometroPhotos: (
     assignments: Array<{ studentId: string; blob: Blob; fileName: string }>
@@ -154,10 +155,13 @@ export const CarometroModule: React.FC<CarometroModuleProps> = ({
   students,
   alertThreshold,
   userRole,
+  permissions,
   getEffectiveAlertCount,
   onUploadCarometroPhotos,
   onOpenDossier,
 }) => {
+  const canViewDossier =
+    userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
   const [selectedTurma, setSelectedTurma] = useState<string>('TODAS');
   const [search, setSearch] = useState<string>('');
 
@@ -691,27 +695,31 @@ export const CarometroModule: React.FC<CarometroModuleProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                  <button
-                    type="button"
-                    onClick={() => onOpenDossier(student)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1C2F57] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#142240] whitespace-nowrap"
-                  >
-                    <FileText className="h-3.5 w-3.5 shrink-0" />
-                    <span>Abrir Dossiê</span>
-                  </button>
-                  {safeDoc && (
-                    <a
-                      href={safeDoc}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="Abrir no Google Docs"
-                      className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#F08A1D] hover:bg-slate-100 shrink-0"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
-                </div>
+                {(canViewDossier || safeDoc) && (
+                  <div className="flex items-center gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                    {canViewDossier && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenDossier(student)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1C2F57] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#142240] whitespace-nowrap"
+                      >
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
+                        <span>Abrir Dossiê</span>
+                      </button>
+                    )}
+                    {safeDoc && (
+                      <a
+                        href={safeDoc}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Abrir no Google Docs"
+                        className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#F08A1D] hover:bg-slate-100 shrink-0"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
