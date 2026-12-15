@@ -1,10 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   CalendarDays,
+  CheckCircle2,
+  Clock,
   Download,
+  Edit3,
   Eye,
+  MapPin,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   X,
@@ -18,11 +24,19 @@ import {
 } from '../types/school';
 import {
   OfficialCalendarCategory,
+  OfficialCalendarEntry,
   SEDU_2026_METADATA,
   SEDU_2026_OFICIAL,
   SEDU_2026_TRIMESTRES,
 } from '../data/calendario-sedu-2026';
 import { formatDateBr, generateUuid } from '../lib/normalizers';
+import {
+  TrimesterPanelSpec,
+  convertOfficialEntryToSchoolEvents,
+  expandDatesInRange,
+  getTrimesterSpecs,
+  mergeStrategicSeduEvents,
+} from '../lib/sedu-sync';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
 interface CalendarModuleProps {
@@ -35,28 +49,45 @@ interface CalendarModuleProps {
   onSaveEvents: (nextEvents: CalendarEvent[]) => Promise<void>;
 }
 
+const MONTH_NAMES_PT = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+];
+
+const WEEKDAY_INITIALS = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
+
+const FORM_CATEGORIES: CalendarEventCategory[] = [
+  'FEIRA',
+  'MOSTRA',
+  'CULMINANCIA',
+  'REUNIAO',
+  'CONSELHO',
+  'AVALIACAO',
+  'OUTROS',
+  'LETIVO',
+  'RECESSO',
+];
+
 const CATEGORY_LABELS: Record<CalendarEventCategory, string> = {
-  CONSELHO: 'Conselho de Classe',
-  RECESSO: 'Recesso / Feriado',
-  LETIVO: 'Data Letiva',
-  AVALIACAO: 'Avaliação / Simulado',
-  REUNIAO: 'Reunião / Família',
   FEIRA: 'Feira',
   MOSTRA: 'Mostra',
   CULMINANCIA: 'Culminância',
+  REUNIAO: 'Reunião',
+  CONSELHO: 'Conselho de Classe',
+  AVALIACAO: 'Avaliação',
   OUTROS: 'Outros',
-};
-
-const CATEGORY_COLORS: Record<CalendarEventCategory, string> = {
-  CONSELHO: 'text-[#1C2F57] bg-slate-100 border-slate-300',
-  RECESSO: 'text-[#B45309] bg-amber-50 border-amber-200',
-  LETIVO: 'text-[#15803D] bg-emerald-50 border-emerald-200',
-  AVALIACAO: 'text-[#C2410C] bg-orange-50 border-orange-200',
-  REUNIAO: 'text-[#1D4ED8] bg-blue-50 border-blue-200',
-  FEIRA: 'text-teal-900 bg-teal-50 border-teal-300',
-  MOSTRA: 'text-purple-900 bg-purple-50 border-purple-300',
-  CULMINANCIA: 'text-rose-900 bg-rose-50 border-rose-300',
-  OUTROS: 'text-slate-800 bg-slate-100 border-slate-300',
+  LETIVO: 'Data Letiva',
+  RECESSO: 'Recesso / Feriado',
 };
 
 const OFFICIAL_CATEGORY_LABELS: Record<OfficialCalendarCategory, string> = {
@@ -83,9 +114,74 @@ const OFFICIAL_CATEGORY_COLORS: Record<OfficialCalendarCategory, string> = {
   COMEMORATIVA: 'text-[#475569] bg-[#F8FAFC] border-[#E2E8F0]',
 };
 
+type TurnoVisualKey = 'Matutino' | 'Integral' | 'Ambos';
+
+const TURNO_STYLES: Record<
+  TurnoVisualKey,
+  {
+    label: string;
+    shortLabel: string;
+    swatch: string;
+    dayCell: string;
+    cardSurface: string;
+    textColor: string;
+  }
+> = {
+  Matutino: {
+    label: 'Somente Matutino',
+    shortLabel: 'Matutino',
+    swatch: 'bg-sky-600',
+    dayCell: 'bg-sky-600 text-white hover:bg-sky-700',
+    cardSurface: 'border-sky-200 bg-sky-50/70',
+    textColor: 'text-sky-900',
+  },
+  Integral: {
+    label: 'Somente Integral',
+    shortLabel: 'Integral',
+    swatch: 'bg-emerald-600',
+    dayCell: 'bg-emerald-600 text-white hover:bg-emerald-700',
+    cardSurface: 'border-emerald-200 bg-emerald-50/70',
+    textColor: 'text-emerald-900',
+  },
+  Ambos: {
+    label: 'Ambos os Turnos (Matutino e Integral)',
+    shortLabel: 'Ambos os Turnos',
+    swatch: 'bg-indigo-600',
+    dayCell: 'bg-indigo-600 text-white hover:bg-indigo-700',
+    cardSurface: 'border-indigo-200 bg-indigo-50/70',
+    textColor: 'text-indigo-900',
+  },
+};
+
+function resolveDayVisualKey(dayEvents: CalendarEvent[]): TurnoVisualKey {
+  const hasAmbos = dayEvents.some((ev) => ev.turno === 'Ambos');
+  if (hasAmbos) return 'Ambos';
+  const hasMatutino = dayEvents.some((ev) => ev.turno === 'Matutino');
+  const hasIntegral = dayEvents.some((ev) => ev.turno === 'Integral');
+  if (hasMatutino && hasIntegral) return 'Ambos';
+  if (hasIntegral) return 'Integral';
+  return 'Matutino';
+}
+
+function formatTimeRange(ev: CalendarEvent): string {
+  if (ev.startTime && ev.endTime) return `${ev.startTime} às ${ev.endTime}`;
+  if (ev.startTime) return `Início ${ev.startTime}`;
+  return 'Horário integral do turno';
+}
+
+function getBoundaryMonthLabel(
+  trimesterKey: '1' | '2' | '3',
+  monthIndex: number
+): string | null {
+  if (trimesterKey === '1' && monthIndex === 4) return 'até 17/05';
+  if (trimesterKey === '2' && monthIndex === 4) return '18 a 31/05';
+  if (trimesterKey === '2' && monthIndex === 8) return '01 a 07/09';
+  if (trimesterKey === '3' && monthIndex === 8) return '08 a 30/09';
+  return null;
+}
+
 export const CalendarModule: React.FC<CalendarModuleProps> = ({
   anoLetivo,
-  activeTurno,
   events,
   userDisplayName,
   userRole,
@@ -94,29 +190,92 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
 }) => {
   const canManage = userRole === 'ADMIN' || permissions.gerenciarCalendario;
 
-  const [activeTab, setActiveTab] = useState<'oficial' | 'escola'>('oficial');
+  const [activeTab, setActiveTab] = useState<'escola' | 'oficial'>('escola');
   const [showPdfModal, setShowPdfModal] = useState(false);
+
+  // Filtros da Agenda Unificada
+  const [filterCat, setFilterCat] = useState<CalendarEventCategory | 'TODAS'>('TODAS');
+  const [schoolQuery, setSchoolQuery] = useState('');
+
+  // Seleção de dia por painel trimestral e expansão individual na lista
+  const [selectedDayByTrimester, setSelectedDayByTrimester] = useState<
+    Record<string, string | null>
+  >({});
+  const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
 
   // Filtros do Calendário Oficial SEDU 2026
   const [officialCat, setOfficialCat] = useState<OfficialCalendarCategory | 'TODAS'>(
     'TODAS'
   );
   const [officialQuery, setOfficialQuery] = useState('');
+  const [addingSeduId, setAddingSeduId] = useState<string | null>(null);
+  const [seduFeedback, setSeduFeedback] = useState<{
+    message: string;
+    focusDate?: string;
+  } | null>(null);
+  const [isSyncingStrategic, setIsSyncingStrategic] = useState(false);
 
-  // Filtros e formulário de Eventos Internos da Escola
-  const [filterCat, setFilterCat] = useState<CalendarEventCategory | 'TODAS'>('TODAS');
+  // Modal de Cadastro / Edição de Evento
+  const [showEventModal, setShowEventModal] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(`${anoLetivo}-03-01`);
-  const [endDate, setEndDate] = useState('');
-  const [category, setCategory] = useState<CalendarEventCategory>('CONSELHO');
-  const [turno, setTurno] = useState<Turno | 'Ambos'>(activeTurno || 'Ambos');
+  const [startTime, setStartTime] = useState('07:30');
+  const [endTime, setEndTime] = useState('12:00');
+  const [category, setCategory] = useState<CalendarEventCategory>('FEIRA');
+  const [turno, setTurno] = useState<Turno | 'Ambos'>('Ambos');
+  const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
+  const [repeatDays, setRepeatDays] = useState(false);
+  const [repeatEndDate, setRepeatEndDate] = useState(`${anoLetivo}-03-01`);
+  const [skipWeekendsOnRepeat, setSkipWeekendsOnRepeat] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSavingForm, setIsSavingForm] = useState(false);
 
-  const [pendingNextEvents, setPendingNextEvents] = useState<{
-    list: CalendarEvent[];
-    label: string;
-  } | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
+  // Confirmação de Exclusão
+  const [pendingDeleteEvent, setPendingDeleteEvent] = useState<CalendarEvent | null>(
+    null
+  );
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const trimesterSpecs = useMemo(() => getTrimesterSpecs(anoLetivo), [anoLetivo]);
+
+  // Agenda Unificada: exibe TODOS os turnos (Matutino, Integral e Ambos) independente do turno logado
+  const yearEvents = useMemo(() => {
+    const q = schoolQuery.trim().toLowerCase();
+    return events
+      .filter((ev) => ev.anoLetivo === anoLetivo)
+      .filter((ev) => (filterCat === 'TODAS' ? true : ev.category === filterCat))
+      .filter((ev) =>
+        !q
+          ? true
+          : ev.title.toLowerCase().includes(q) ||
+            (ev.description || '').toLowerCase().includes(q) ||
+            (ev.location || '').toLowerCase().includes(q)
+      )
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          (a.startTime || '').localeCompare(b.startTime || '') ||
+          a.title.localeCompare(b.title, 'pt-BR')
+      );
+  }, [events, anoLetivo, filterCat, schoolQuery]);
+
+  const missingStrategicCount = useMemo(() => {
+    if (anoLetivo !== '2026') return 0;
+    const { addedCount } = mergeStrategicSeduEvents(events, anoLetivo);
+    return addedCount;
+  }, [events, anoLetivo]);
+
+  const importedOfficialIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of events) {
+      if (ev.anoLetivo === anoLetivo && ev.seduOfficialId) {
+        set.add(ev.seduOfficialId);
+      }
+    }
+    return set;
+  }, [events, anoLetivo]);
 
   const filteredOfficial = useMemo(() => {
     const q = officialQuery.trim().toLowerCase();
@@ -133,41 +292,187 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
       .sort((a, b) => a.dataInicio.localeCompare(b.dataInicio));
   }, [officialCat, officialQuery]);
 
-  const yearEvents = useMemo(() => {
-    return events
-      .filter((ev) => ev.anoLetivo === anoLetivo)
-      .filter((ev) =>
-        !activeTurno ? true : ev.turno === 'Ambos' || ev.turno === activeTurno
-      )
-      .filter((ev) => (filterCat === 'TODAS' ? true : ev.category === filterCat))
-      .sort((a, b) => a.date.localeCompare(b.date));
-  }, [events, anoLetivo, activeTurno, filterCat]);
-
-  const handleAddEvent = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !date) return;
-
-    const newEv: CalendarEvent = {
-      id: generateUuid(),
-      title: title.trim(),
-      date,
-      endDate: endDate || undefined,
-      category,
-      turno,
-      description: description.trim(),
-      anoLetivo,
-      createdBy: userDisplayName,
-    };
-
-    setPendingNextEvents({
-      list: [...events, newEv],
-      label: `Adicionar evento "${newEv.title}" em ${formatDateBr(newEv.date)}`,
+  const repeatDatesPreview = useMemo(() => {
+    if (!repeatDays || editingEvent) return [date].filter(Boolean);
+    return expandDatesInRange(date, repeatEndDate || date, {
+      skipWeekends: skipWeekendsOnRepeat,
+      maxDays: 31,
     });
+  }, [repeatDays, editingEvent, date, repeatEndDate, skipWeekendsOnRepeat]);
+
+  const openCreateModal = (prefillDate?: string) => {
+    const baseDate = prefillDate || `${anoLetivo}-03-02`;
+    setEditingEvent(null);
+    setTitle('');
+    setDate(baseDate);
+    setStartTime('07:30');
+    setEndTime('12:00');
+    setCategory('FEIRA');
+    setTurno('Ambos');
+    setLocation('');
+    setDescription('');
+    setRepeatDays(false);
+    setRepeatEndDate(baseDate);
+    setSkipWeekendsOnRepeat(true);
+    setFormError(null);
+    setShowEventModal(true);
+  };
+
+  const openEditModal = (ev: CalendarEvent) => {
+    setEditingEvent(ev);
+    setTitle(ev.title);
+    setDate(ev.date);
+    setStartTime(ev.startTime || '07:30');
+    setEndTime(ev.endTime || '12:00');
+    setCategory(ev.category);
+    setTurno(ev.turno);
+    setLocation(ev.location || '');
+    setDescription(ev.description || '');
+    setRepeatDays(false);
+    setRepeatEndDate(ev.date);
+    setFormError(null);
+    setShowEventModal(true);
+  };
+
+  const handleSubmitEventForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (!title.trim()) {
+      setFormError('Informe o título do evento.');
+      return;
+    }
+    if (!date) {
+      setFormError('Informe a data do evento.');
+      return;
+    }
+    if (!startTime || !endTime) {
+      setFormError('Informe os horários de início e término do evento.');
+      return;
+    }
+    if (endTime <= startTime) {
+      setFormError('O horário final deve ser posterior ao horário de início.');
+      return;
+    }
+
+    setIsSavingForm(true);
+    try {
+      if (editingEvent) {
+        const updated: CalendarEvent = {
+          ...editingEvent,
+          title: title.trim(),
+          date,
+          endDate: undefined,
+          startTime,
+          endTime,
+          location: location.trim() || undefined,
+          category,
+          turno,
+          description: description.trim(),
+        };
+        const nextEvents = events.map((item) =>
+          item.id === editingEvent.id ? updated : item
+        );
+        await onSaveEvents(nextEvents);
+        setShowEventModal(false);
+        return;
+      }
+
+      const targetDates = repeatDays ? repeatDatesPreview : [date];
+      if (targetDates.length === 0) {
+        setFormError('Nenhuma data válida selecionada para criação.');
+        return;
+      }
+
+      const seriesId =
+        targetDates.length > 1 ? `escola-series-${generateUuid().slice(0, 8)}` : undefined;
+
+      const createdEvents: CalendarEvent[] = targetDates.map((d, idx) => ({
+        id: generateUuid(),
+        title:
+          targetDates.length > 1
+            ? `${title.trim()} (Dia ${idx + 1}/${targetDates.length})`
+            : title.trim(),
+        date: d,
+        startTime,
+        endTime,
+        location: location.trim() || undefined,
+        category,
+        turno,
+        description: description.trim(),
+        anoLetivo,
+        createdBy: userDisplayName,
+        source: 'ESCOLA',
+        seriesId,
+      }));
+
+      await onSaveEvents([...events, ...createdEvents]);
+      setShowEventModal(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Erro ao salvar evento no Google Drive.'
+      );
+    } finally {
+      setIsSavingForm(false);
+    }
+  };
+
+  const handleQuickAddOfficialEntry = async (entry: OfficialCalendarEntry) => {
+    if (!canManage) return;
+    setAddingSeduId(entry.id);
+    setSeduFeedback(null);
+    try {
+      const converted = convertOfficialEntryToSchoolEvents(
+        entry,
+        anoLetivo,
+        userDisplayName,
+        false
+      );
+      await onSaveEvents([...events, ...converted]);
+      setSeduFeedback({
+        message:
+          converted.length > 1
+            ? `"${entry.titulo}" adicionado à Agenda da Escola (${converted.length} registros diários).`
+            : `"${entry.titulo}" adicionado à Agenda da Escola em ${formatDateBr(entry.dataInicio)}.`,
+        focusDate: entry.dataInicio,
+      });
+    } finally {
+      setAddingSeduId(null);
+    }
+  };
+
+  const handleSyncStrategicSedu = async () => {
+    if (!canManage || anoLetivo !== '2026') return;
+    setIsSyncingStrategic(true);
+    try {
+      const { events: merged, addedCount } = mergeStrategicSeduEvents(
+        events,
+        anoLetivo
+      );
+      if (addedCount > 0) {
+        await onSaveEvents(merged);
+      }
+    } finally {
+      setIsSyncingStrategic(false);
+    }
+  };
+
+  const focusDateInSchoolTab = (targetDate: string) => {
+    const matchedTrimester = trimesterSpecs.find(
+      (t) => targetDate >= t.startDate && targetDate <= t.endDate
+    );
+    if (matchedTrimester) {
+      setSelectedDayByTrimester((prev) => ({
+        ...prev,
+        [matchedTrimester.key]: targetDate,
+      }));
+    }
+    setActiveTab('escola');
   };
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho e Ações do PDF Oficial */}
+      {/* Cabeçalho Principal + Abas */}
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">
@@ -179,8 +484,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
                 Calendário Escolar {anoLetivo} — EEEM Dr. Silva Mello
               </h1>
               <p className="text-xs text-[#475569]">
-                Calendário Oficial SEDU-ES 2026 (Portaria nº 290-R · 202 dias letivos) e
-                agenda interna de eventos da escola.
+                Agenda Trimestral Unificada (Matutino, Integral e Ambos os Turnos) integrada ao Calendário Oficial SEDU-ES 2026.
               </p>
             </div>
           </div>
@@ -198,42 +502,156 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
             <a
               href={SEDU_2026_METADATA.pdfPath}
               download="Calendario_SEDU_2026_Regular.pdf"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
-              <Download className="h-3.5 w-3.5" />
-              <span>Baixar Calendário Oficial (PDF)</span>
+              <Download className="h-3.5 w-3.5 text-[#1C2F57]" />
+              <span>Baixar PDF</span>
             </a>
+
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => openCreateModal()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#F08A1D]" />
+                <span>Novo Evento</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Abas de Separação */}
-        <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-4">
-          <button
-            type="button"
-            onClick={() => setActiveTab('oficial')}
-            className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'oficial'
-                ? 'bg-[#1C2F57] text-white'
-                : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            Calendário Oficial SEDU 2026 (Imutável · {SEDU_2026_OFICIAL.length} marcos)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('escola')}
-            className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'escola'
-                ? 'bg-[#1C2F57] text-white'
-                : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            Eventos e Atividades da Escola ({yearEvents.length})
-          </button>
+        {/* Navegação entre Agenda Trimestral Unificada e Calendário Oficial SEDU */}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] pt-4">
+          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('escola')}
+              className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'escola'
+                  ? 'bg-white text-[#1C2F57] shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              Agenda Trimestral Unificada ({yearEvents.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('oficial')}
+              className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'oficial'
+                  ? 'bg-white text-[#1C2F57] shadow-sm'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              Calendário Oficial SEDU 2026 ({SEDU_2026_OFICIAL.length} marcos)
+            </button>
+          </div>
+
+          {canManage && anoLetivo === '2026' && missingStrategicCount > 0 && (
+            <button
+              type="button"
+              disabled={isSyncingStrategic}
+              onClick={handleSyncStrategicSedu}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isSyncingStrategic ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {isSyncingStrategic
+                  ? 'Sincronizando...'
+                  : `Restaurar ${missingStrategicCount} marco(s) estratégico(s) SEDU`}
+              </span>
+            </button>
+          )}
         </div>
       </section>
 
-      {activeTab === 'oficial' ? (
+      {activeTab === 'escola' ? (
+        <div className="space-y-6">
+          {/* Barra Unificada: Legenda das 3 Cores por Turno + Filtros */}
+          <section className="rounded-xl border border-[#E2E8F0] bg-white px-6 py-4">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <span className="font-semibold text-[#1C2F57]">
+                  Legenda de Turnos (Agenda Unificada):
+                </span>
+                {(['Matutino', 'Integral', 'Ambos'] as TurnoVisualKey[]).map((key) => (
+                  <span
+                    key={key}
+                    className="inline-flex items-center gap-2 font-medium text-[#0F172A]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-3 w-3 rounded-sm ${TURNO_STYLES[key].swatch}`}
+                    />
+                    <span>{TURNO_STYLES[key].label}</span>
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={schoolQuery}
+                    onChange={(e) => setSchoolQuery(e.target.value)}
+                    placeholder="Buscar evento, local ou descrição..."
+                    className="w-56 rounded-lg border border-[#E2E8F0] pl-8 pr-3 py-1.5 text-xs text-[#0F172A]"
+                  />
+                </div>
+
+                <select
+                  value={filterCat}
+                  onChange={(e) =>
+                    setFilterCat(e.target.value as CalendarEventCategory | 'TODAS')
+                  }
+                  aria-label="Filtrar eventos por categoria"
+                  className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#0F172A]"
+                >
+                  <option value="TODAS">Todas as categorias</option>
+                  {FORM_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {CATEGORY_LABELS[cat]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          {/* 3 Painéis Trimestrais */}
+          {trimesterSpecs.map((trimester) => (
+            <TrimesterPanel
+              key={trimester.key}
+              anoLetivo={anoLetivo}
+              trimester={trimester}
+              allYearEvents={yearEvents}
+              canManage={canManage}
+              selectedDay={selectedDayByTrimester[trimester.key] || null}
+              expandedEventId={expandedEventId}
+              onSelectDay={(dayIso) =>
+                setSelectedDayByTrimester((prev) => ({
+                  ...prev,
+                  [trimester.key]: prev[trimester.key] === dayIso ? null : dayIso,
+                }))
+              }
+              onToggleExpandEvent={(ev) => {
+                setExpandedEventId((prev) => (prev === ev.id ? null : ev.id));
+                setSelectedDayByTrimester((prev) => ({
+                  ...prev,
+                  [trimester.key]: ev.date,
+                }));
+              }}
+              onCreateForDate={(dayIso) => openCreateModal(dayIso)}
+              onEditEvent={openEditModal}
+              onDeleteEvent={(ev) => setPendingDeleteEvent(ev)}
+            />
+          ))}
+        </div>
+      ) : (
         <div className="space-y-6">
           {/* Resumo Trimestral Oficial (202 dias letivos) */}
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -264,11 +682,32 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
             </div>
           </section>
 
-          {/* Filtros e Lista Oficial */}
+          {seduFeedback && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900"
+            >
+              <div className="flex items-center gap-2 font-medium">
+                <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                <span>{seduFeedback.message}</span>
+              </div>
+              {seduFeedback.focusDate && (
+                <button
+                  type="button"
+                  onClick={() => focusDateInSchoolTab(seduFeedback.focusDate!)}
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  Ver na Agenda Trimestral
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Filtros e Lista Oficial com Botão de Adição Rápida */}
           <section className="rounded-xl border border-[#E2E8F0] bg-white p-6">
             <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-2">
-                <BookOpen className="h-4 w-4 text-[#F08A1D]" />
+                <BookOpen className="h-4 w-4 text-[#F08A1D] shrink-0" />
                 <div>
                   <h2 className="font-display text-sm font-bold text-[#0F172A]">
                     Marcos Oficiais SEDU-ES 2026 ({filteredOfficial.length})
@@ -311,243 +750,350 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-              {filteredOfficial.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${OFFICIAL_CATEGORY_COLORS[entry.categoria]}`}
-                    >
-                      {OFFICIAL_CATEGORY_LABELS[entry.categoria]}
-                    </span>
-                    <span className="font-mono text-xs font-bold tabular-nums text-[#1C2F57]">
-                      {formatDateBr(entry.dataInicio)}
-                      {entry.dataFim ? ` a ${formatDateBr(entry.dataFim)}` : ''}
-                    </span>
-                  </div>
-                  <h3 className="mt-2 font-display text-sm font-bold text-[#0F172A]">
-                    {entry.titulo}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                    {entry.detalhes}
-                  </p>
-                  {(entry.publicoAlvo || entry.referenciaLegal) && (
-                    <p className="mt-1.5 text-[11px] text-[#475569]">
-                      {entry.publicoAlvo && (
-                        <span>
-                          <strong>Público-alvo:</strong> {entry.publicoAlvo}
-                        </span>
-                      )}
-                      {entry.publicoAlvo && entry.referenciaLegal && ' · '}
-                      {entry.referenciaLegal && (
-                        <span>
-                          <strong>Base:</strong> {entry.referenciaLegal}
-                        </span>
-                      )}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Lista de Eventos Internos da Escola */}
-          <section
-            className={`rounded-xl border border-[#E2E8F0] bg-white p-6 ${
-              canManage ? 'lg:col-span-7' : 'lg:col-span-12'
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <h2 className="font-display text-sm font-bold text-[#0F172A]">
-                Eventos e Atividades da Escola ({yearEvents.length})
-              </h2>
+              {filteredOfficial.map((entry) => {
+                const alreadyInAgenda = importedOfficialIds.has(entry.id);
+                const isAddingThis = addingSeduId === entry.id;
 
-              <select
-                value={filterCat}
-                onChange={(e) =>
-                  setFilterCat(e.target.value as CalendarEventCategory | 'TODAS')
-                }
-                className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#0F172A]"
-              >
-                <option value="TODAS">Todas as categorias</option>
-                {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {yearEvents.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[#CBD5E1] py-10 text-center text-xs text-[#475569]">
-                Nenhum evento interno cadastrado para o ano letivo {anoLetivo}.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {yearEvents.map((ev) => (
+                return (
                   <div
-                    key={ev.id}
-                    className="flex items-start justify-between gap-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
+                    key={entry.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4"
                   >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span
-                          className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${CATEGORY_COLORS[ev.category]}`}
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${OFFICIAL_CATEGORY_COLORS[entry.categoria]}`}
                         >
-                          {CATEGORY_LABELS[ev.category]}
+                          {OFFICIAL_CATEGORY_LABELS[entry.categoria]}
                         </span>
-                        <span className="font-mono text-xs font-semibold text-[#1C2F57] tabular-nums">
-                          {formatDateBr(ev.date)}
-                          {ev.endDate ? ` a ${formatDateBr(ev.endDate)}` : ''}
-                        </span>
-                        <span className="text-xs text-[#475569]">
-                          · Turno: {ev.turno}
+                        <span className="font-mono text-xs font-bold tabular-nums text-[#1C2F57]">
+                          {formatDateBr(entry.dataInicio)}
+                          {entry.dataFim ? ` a ${formatDateBr(entry.dataFim)}` : ''}
                         </span>
                       </div>
                       <h3 className="mt-2 font-display text-sm font-bold text-[#0F172A]">
-                        {ev.title}
+                        {entry.titulo}
                       </h3>
-                      {ev.description && (
-                        <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                          {ev.description}
+                      <p className="mt-1 text-xs leading-relaxed text-[#475569]">
+                        {entry.detalhes}
+                      </p>
+                      {(entry.publicoAlvo || entry.referenciaLegal) && (
+                        <p className="mt-1.5 text-[11px] text-[#475569]">
+                          {entry.publicoAlvo && (
+                            <span>
+                              <strong>Público-alvo:</strong> {entry.publicoAlvo}
+                            </span>
+                          )}
+                          {entry.publicoAlvo && entry.referenciaLegal && ' · '}
+                          {entry.referenciaLegal && (
+                            <span>
+                              <strong>Base:</strong> {entry.referenciaLegal}
+                            </span>
+                          )}
                         </p>
                       )}
                     </div>
 
-                    {canManage && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPendingNextEvents({
-                            list: events.filter((item) => item.id !== ev.id),
-                            label: `Remover evento "${ev.title}"`,
-                          })
-                        }
-                        title="Remover evento"
-                        className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 text-[#DC2626] hover:bg-red-50 shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3">
+                      {alreadyInAgenda ? (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Na Agenda da Escola</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => focusDateInSchoolTab(entry.dataInicio)}
+                            className="text-xs font-semibold text-[#1C2F57] hover:underline whitespace-nowrap"
+                          >
+                            Ver na Agenda
+                          </button>
+                        </>
+                      ) : canManage ? (
+                        <button
+                          type="button"
+                          disabled={Boolean(addingSeduId)}
+                          onClick={() => handleQuickAddOfficialEntry(entry)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Plus className="h-3.5 w-3.5 text-[#F08A1D]" />
+                          <span>
+                            {isAddingThis
+                              ? 'Adicionando...'
+                              : '+ Adicionar à Agenda da Escola'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[#64748B]">
+                          Marco oficial de referência
+                        </span>
+                      )}
+                    </div>
                   </div>
-                ))}
-              </div>
-            )}
+                );
+              })}
+            </div>
           </section>
+        </div>
+      )}
 
-          {/* Formulário de Novo Evento */}
-          {canManage && (
-            <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 lg:col-span-5 h-fit">
-              <h2 className="font-display text-sm font-bold text-[#1C2F57]">
-                Novo Evento Interno da Escola
-              </h2>
-              <p className="mt-0.5 text-xs text-[#475569]">
-                Gravado no Google Drive sem alterar o Calendário Oficial SEDU.
-              </p>
+      {/* Modal de Cadastro / Edição de Evento (1 dia por registro + atalho de repetição) */}
+      {showEventModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="calendar-event-modal-title"
+        >
+          <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#1C2F57] px-5 py-4 text-white">
+              <div>
+                <h2
+                  id="calendar-event-modal-title"
+                  className="font-display text-sm font-bold sm:text-base"
+                >
+                  {editingEvent
+                    ? 'Editar Evento da Agenda Escolar'
+                    : 'Novo Evento na Agenda da Escola'}
+                </h2>
+                <p className="text-[11px] text-slate-200">
+                  Cada registro representa 1 dia específico com horário de início e término.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEventModal(false)}
+                className="rounded-lg p-1.5 text-slate-200 hover:bg-white/15 hover:text-white"
+                aria-label="Fechar janela de evento"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
-              <form onSubmit={handleAddEvent} className="mt-4 space-y-3.5">
+            <form
+              onSubmit={handleSubmitEventForm}
+              className="flex-1 overflow-y-auto p-5 space-y-4"
+            >
+              {formError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-[#DC2626]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Título do Evento
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Ex.: Feira de Ciências, Mostra Cultural, Conselho de Classe..."
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#0F172A]">
-                    Título do Evento
+                    Data do Evento
                   </label>
                   <input
-                    type="text"
+                    type="date"
                     required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Ex.: Feira de Ciências / Plantão Pedagógico"
-                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A] focus:border-[#1C2F57] focus:outline-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#0F172A]">
-                      Data Inicial
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      value={date}
-                      onChange={(e) => setDate(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#0F172A]">
-                      Data Final (opcional)
-                    </label>
-                    <input
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#0F172A]">
-                      Categoria
-                    </label>
-                    <select
-                      value={category}
-                      onChange={(e) =>
-                        setCategory(e.target.value as CalendarEventCategory)
+                    value={date}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setDate(nextDate);
+                      if (repeatEndDate < nextDate) {
+                        setRepeatEndDate(nextDate);
                       }
-                      className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
-                    >
-                      {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#0F172A]">
-                      Turno
-                    </label>
-                    <select
-                      value={turno}
-                      onChange={(e) => setTurno(e.target.value as Turno | 'Ambos')}
-                      className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
-                    >
-                      <option value="Ambos">Ambos</option>
-                      <option value="Matutino">Matutino</option>
-                      <option value="Integral">Integral</option>
-                    </select>
-                  </div>
+                    }}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
+                  />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0F172A]">
-                    Descrição / Observações
+                    Horário de Início
                   </label>
-                  <textarea
-                    rows={2}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Detalhes operacionais ou orientações à equipe..."
-                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                  <input
+                    type="time"
+                    required
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
                   />
                 </div>
 
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    Horário Final
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-xs text-[#0F172A]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    Categoria
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) =>
+                      setCategory(e.target.value as CalendarEventCategory)
+                    }
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A]"
+                  >
+                    {FORM_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {CATEGORY_LABELS[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#0F172A]">
+                    Turno(s)
+                  </label>
+                  <select
+                    value={turno}
+                    onChange={(e) => setTurno(e.target.value as Turno | 'Ambos')}
+                    className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#1C2F57]"
+                  >
+                    <option value="Matutino">Matutino</option>
+                    <option value="Integral">Integral</option>
+                    <option value="Ambos">Ambos os Turnos (Matutino e Integral)</option>
+                  </select>
+                </div>
+              </div>
+
+              {!editingEvent && (
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-3">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-[#1C2F57] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={repeatDays}
+                      onChange={(e) => {
+                        setRepeatDays(e.target.checked);
+                        if (e.target.checked && repeatEndDate < date) {
+                          setRepeatEndDate(date);
+                        }
+                      }}
+                      className="h-4 w-4 accent-[#1C2F57]"
+                    />
+                    <span>
+                      Repetir para mais dias (gera um registro individual para cada dia)
+                    </span>
+                  </label>
+
+                  {repeatDays && (
+                    <div className="space-y-2.5 border-t border-[#E2E8F0] pt-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+                        <div>
+                          <label className="block text-xs font-semibold text-[#0F172A]">
+                            Repetir até a data
+                          </label>
+                          <input
+                            type="date"
+                            min={date}
+                            value={repeatEndDate}
+                            onChange={(e) => setRepeatEndDate(e.target.value)}
+                            className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-mono text-xs text-[#0F172A]"
+                          />
+                        </div>
+
+                        <label className="flex items-center gap-2 text-xs text-[#475569] pb-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={skipWeekendsOnRepeat}
+                            onChange={(e) => setSkipWeekendsOnRepeat(e.target.checked)}
+                            className="h-4 w-4 accent-[#1C2F57]"
+                          />
+                          <span>Desconsiderar sábados e domingos</span>
+                        </label>
+                      </div>
+
+                      <p className="text-[11px] text-[#475569] tabular-nums">
+                        Serão criados{' '}
+                        <strong className="text-[#1C2F57]">
+                          {repeatDatesPreview.length}
+                        </strong>{' '}
+                        registro(s) diário(s) separado(s):{' '}
+                        {repeatDatesPreview
+                          .slice(0, 8)
+                          .map((d) => formatDateBr(d))
+                          .join(', ')}
+                        {repeatDatesPreview.length > 8 ? '...' : ''}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Local (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="Ex.: Auditório, Quadra Poliesportiva, Salas de Aula..."
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">
+                  Descrição / Orientações
+                </label>
+                <textarea
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Detalhes operacionais, público-alvo ou orientações à equipe..."
+                  className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-[#E2E8F0] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowEventModal(false)}
+                  className="rounded-lg border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#475569] hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
                 <button
                   type="submit"
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#1C2F57] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#142240]"
+                  disabled={isSavingForm}
+                  className="rounded-lg bg-[#1C2F57] px-5 py-2 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50"
                 >
-                  <Plus className="h-4 w-4" />
-                  <span>Salvar Evento no Calendário</span>
+                  {isSavingForm
+                    ? 'Salvando no Drive...'
+                    : editingEvent
+                    ? 'Salvar Alterações'
+                    : repeatDays && repeatDatesPreview.length > 1
+                    ? `Salvar ${repeatDatesPreview.length} Dias na Agenda`
+                    : 'Salvar na Agenda'}
                 </button>
-              </form>
-            </section>
-          )}
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -591,28 +1137,462 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
         </div>
       )}
 
+      {/* Confirmação de Exclusão de Evento */}
       <ConfirmDialog
-        open={Boolean(pendingNextEvents)}
-        title="Confirmar atualização dos Eventos da Escola?"
-        description="Esta alteração atualizará o arquivo config_sistema.json no Google Drive institucional."
-        details={pendingNextEvents ? [pendingNextEvents.label] : undefined}
-        confirmLabel="Salvar no Drive"
-        isProcessing={isSaving}
-        onCancel={() => setPendingNextEvents(null)}
+        open={Boolean(pendingDeleteEvent)}
+        variant="danger"
+        title="Excluir evento da Agenda da Escola?"
+        description="Esta ação remove o registro deste dia no arquivo config_sistema.json no Google Drive."
+        details={
+          pendingDeleteEvent
+            ? [
+                `Evento: ${pendingDeleteEvent.title}`,
+                `Data: ${formatDateBr(pendingDeleteEvent.date)} · ${formatTimeRange(pendingDeleteEvent)}`,
+              ]
+            : undefined
+        }
+        confirmLabel="Excluir Evento"
+        isProcessing={isDeleting}
+        onCancel={() => setPendingDeleteEvent(null)}
         onConfirm={async () => {
-          if (!pendingNextEvents) return;
-          setIsSaving(true);
+          if (!pendingDeleteEvent) return;
+          setIsDeleting(true);
           try {
-            await onSaveEvents(pendingNextEvents.list);
-            setPendingNextEvents(null);
-            setTitle('');
-            setEndDate('');
-            setDescription('');
+            await onSaveEvents(
+              events.filter((item) => item.id !== pendingDeleteEvent.id)
+            );
+            setPendingDeleteEvent(null);
+            if (expandedEventId === pendingDeleteEvent.id) {
+              setExpandedEventId(null);
+            }
           } finally {
-            setIsSaving(false);
+            setIsDeleting(false);
           }
         }}
       />
+    </div>
+  );
+};
+
+interface TrimesterPanelProps {
+  anoLetivo: string;
+  trimester: TrimesterPanelSpec;
+  allYearEvents: CalendarEvent[];
+  canManage: boolean;
+  selectedDay: string | null;
+  expandedEventId: string | null;
+  onSelectDay: (dayIso: string) => void;
+  onToggleExpandEvent: (ev: CalendarEvent) => void;
+  onCreateForDate: (dayIso: string) => void;
+  onEditEvent: (ev: CalendarEvent) => void;
+  onDeleteEvent: (ev: CalendarEvent) => void;
+}
+
+const TrimesterPanel: React.FC<TrimesterPanelProps> = ({
+  anoLetivo,
+  trimester,
+  allYearEvents,
+  canManage,
+  selectedDay,
+  expandedEventId,
+  onSelectDay,
+  onToggleExpandEvent,
+  onCreateForDate,
+  onEditEvent,
+  onDeleteEvent,
+}) => {
+  const trimesterEvents = useMemo(
+    () =>
+      allYearEvents.filter(
+        (ev) => ev.date >= trimester.startDate && ev.date <= trimester.endDate
+      ),
+    [allYearEvents, trimester.startDate, trimester.endDate]
+  );
+
+  const eventsByDay = useMemo(() => {
+    const map = new Map<string, CalendarEvent[]>();
+    for (const ev of trimesterEvents) {
+      const list = map.get(ev.date) || [];
+      list.push(ev);
+      map.set(ev.date, list);
+    }
+    return map;
+  }, [trimesterEvents]);
+
+  const selectedDayEvents = useMemo(() => {
+    if (!selectedDay) return [];
+    return eventsByDay.get(selectedDay) || [];
+  }, [selectedDay, eventsByDay]);
+
+  const yearNum = Number(anoLetivo) || 2026;
+  const gridColsClass =
+    trimester.months.length === 5
+      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
+      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
+
+  return (
+    <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+      {/* Cabeçalho do Painel Trimestral */}
+      <div className="flex flex-col gap-2 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="font-display text-base font-bold text-[#1C2F57]">
+            {trimester.title}
+          </h2>
+          <p className="mt-0.5 text-xs text-[#475569] tabular-nums">
+            {trimester.subtitle} · {trimester.diasLetivosLabel} ·{' '}
+            <strong className="text-[#0F172A]">
+              {trimesterEvents.length} evento(s) agendado(s)
+            </strong>
+          </p>
+        </div>
+
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => onCreateForDate(trimester.startDate)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-100 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5 text-[#F08A1D]" />
+            <span>Agendar no {trimester.title}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Mini-Calendários Mensais Resumidos */}
+      <div className={`grid gap-4 ${gridColsClass}`}>
+        {trimester.months.map((monthIdx) => {
+          const firstDayDow = new Date(Date.UTC(yearNum, monthIdx, 1)).getUTCDay();
+          const daysInMonth = new Date(Date.UTC(yearNum, monthIdx + 1, 0)).getUTCDate();
+          const boundaryHint = getBoundaryMonthLabel(trimester.key, monthIdx);
+
+          const cells: Array<{ day: number | null; iso: string | null }> = [];
+          for (let i = 0; i < firstDayDow; i++) {
+            cells.push({ day: null, iso: null });
+          }
+          for (let d = 1; d <= daysInMonth; d++) {
+            const iso = `${yearNum}-${String(monthIdx + 1).padStart(2, '0')}-${String(
+              d
+            ).padStart(2, '0')}`;
+            cells.push({ day: d, iso });
+          }
+
+          return (
+            <div
+              key={`${trimester.key}-${monthIdx}`}
+              className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5"
+            >
+              <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                <h3 className="font-display text-xs font-bold text-[#1C2F57]">
+                  {MONTH_NAMES_PT[monthIdx]}
+                </h3>
+                {boundaryHint && (
+                  <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                    {boundaryHint}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#64748B] mb-1">
+                {WEEKDAY_INITIALS.map((w, idx) => (
+                  <span key={`${w}-${idx}`}>{w}</span>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-7 gap-1">
+                {cells.map((cell, idx) => {
+                  if (!cell.day || !cell.iso) {
+                    return <div key={`empty-${idx}`} className="h-7" />;
+                  }
+
+                  const inScope =
+                    cell.iso >= trimester.startDate && cell.iso <= trimester.endDate;
+                  if (!inScope) {
+                    return (
+                      <div
+                        key={cell.iso}
+                        className="flex h-7 items-center justify-center rounded text-[11px] text-slate-300 tabular-nums select-none"
+                      >
+                        {cell.day}
+                      </div>
+                    );
+                  }
+
+                  const dayEvents = eventsByDay.get(cell.iso) || [];
+                  const hasEvents = dayEvents.length > 0;
+                  const visualKey = hasEvents
+                    ? resolveDayVisualKey(dayEvents)
+                    : null;
+                  const isSelected = selectedDay === cell.iso;
+
+                  return (
+                    <button
+                      key={cell.iso}
+                      type="button"
+                      onClick={() => onSelectDay(cell.iso!)}
+                      title={
+                        hasEvents
+                          ? `${formatDateBr(cell.iso)} — ${dayEvents
+                              .map((e) => e.title)
+                              .join(' | ')}`
+                          : `${formatDateBr(cell.iso)} — Sem eventos`
+                      }
+                      aria-label={
+                        hasEvents
+                          ? `${formatDateBr(cell.iso)}, ${dayEvents.length} evento(s)`
+                          : formatDateBr(cell.iso)
+                      }
+                      className={`relative flex h-7 items-center justify-center rounded text-[11px] tabular-nums transition-colors ${
+                        hasEvents && visualKey
+                          ? `${TURNO_STYLES[visualKey].dayCell} font-bold`
+                          : 'text-[#334155] hover:bg-slate-200/70'
+                      } ${
+                        isSelected
+                          ? 'ring-2 ring-[#F08A1D] ring-offset-1'
+                          : ''
+                      }`}
+                    >
+                      <span>{cell.day}</span>
+                      {dayEvents.length > 1 && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[#F08A1D]"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Detalhes Expandidos do Dia Clicado no Mini-Calendário */}
+      {selectedDay && (
+        <div className="rounded-xl border border-[#1C2F57]/25 bg-[#F8FAFC] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+            <div>
+              <h3 className="font-display text-xs font-bold text-[#1C2F57] tabular-nums">
+                Eventos de {formatDateBr(selectedDay)} ({selectedDayEvents.length})
+              </h3>
+            </div>
+            <div className="flex items-center gap-2">
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => onCreateForDate(selectedDay)}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#1C2F57] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#142240]"
+                >
+                  <Plus className="h-3 w-3 text-[#F08A1D]" />
+                  <span>Agendar neste dia</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onSelectDay(selectedDay)}
+                className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:bg-slate-100"
+              >
+                Fechar dia
+              </button>
+            </div>
+          </div>
+
+          {selectedDayEvents.length === 0 ? (
+            <p className="text-xs text-[#475569]">
+              Nenhum evento registrado nesta data.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {selectedDayEvents.map((ev) => (
+                <ExpandedEventDetailCard
+                  key={ev.id}
+                  event={ev}
+                  canManage={canManage}
+                  onEdit={() => onEditEvent(ev)}
+                  onDelete={() => onDeleteEvent(ev)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Lista Compacta dos Eventos do Trimestre (clique para expandir) */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold text-[#475569]">
+            Cronograma do {trimester.title} (clique em um evento para expandir)
+          </h3>
+        </div>
+
+        {trimesterEvents.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[#CBD5E1] py-6 text-center text-xs text-[#475569]">
+            Nenhum evento agendado neste trimestre para os filtros atuais.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] overflow-hidden">
+            {trimesterEvents.map((ev) => {
+              const visual = TURNO_STYLES[ev.turno];
+              const isExpanded = expandedEventId === ev.id;
+
+              return (
+                <div key={ev.id} className="bg-white">
+                  <button
+                    type="button"
+                    onClick={() => onToggleExpandEvent(ev)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-[#F8FAFC] transition-colors"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        aria-hidden="true"
+                        className={`h-3 w-3 rounded-sm shrink-0 ${visual.swatch}`}
+                      />
+                      <span className="font-mono text-xs font-semibold text-[#1C2F57] tabular-nums whitespace-nowrap shrink-0">
+                        {formatDateBr(ev.date)}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#475569] tabular-nums whitespace-nowrap shrink-0 hidden sm:inline">
+                        {ev.startTime && ev.endTime
+                          ? `${ev.startTime}–${ev.endTime}`
+                          : 'Turno integral'}
+                      </span>
+                      <span className="truncate text-xs font-semibold text-[#0F172A]">
+                        {ev.title}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-[11px] text-[#475569] shrink-0">
+                      <span className={`font-semibold ${visual.textColor}`}>
+                        {visual.shortLabel}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="hidden md:inline">
+                        {CATEGORY_LABELS[ev.category]}
+                      </span>
+                      {ev.source === 'SEDU' && (
+                        <>
+                          <span aria-hidden="true" className="hidden md:inline">
+                            ·
+                          </span>
+                          <span className="font-semibold text-[#1C2F57]">
+                            SEDU
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+                      <ExpandedEventDetailCard
+                        event={ev}
+                        canManage={canManage}
+                        onEdit={() => onEditEvent(ev)}
+                        onDelete={() => onDeleteEvent(ev)}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};
+
+interface ExpandedEventDetailCardProps {
+  event: CalendarEvent;
+  canManage: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}
+
+const ExpandedEventDetailCard: React.FC<ExpandedEventDetailCardProps> = ({
+  event,
+  canManage,
+  onEdit,
+  onDelete,
+}) => {
+  const visual = TURNO_STYLES[event.turno];
+
+  return (
+    <div
+      className={`rounded-xl border p-4 ${visual.cardSurface} flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between`}
+    >
+      <div className="space-y-1.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+          <span
+            aria-hidden="true"
+            className={`inline-block h-2.5 w-2.5 rounded-sm ${visual.swatch}`}
+          />
+          <span className={`font-bold ${visual.textColor}`}>
+            {visual.label}
+          </span>
+          <span aria-hidden="true" className="text-slate-400">
+            ·
+          </span>
+          <span className="font-semibold text-[#1C2F57]">
+            {CATEGORY_LABELS[event.category]}
+          </span>
+          {event.source === 'SEDU' && (
+            <>
+              <span aria-hidden="true" className="text-slate-400">
+                ·
+              </span>
+              <span className="font-bold text-[#1C2F57]">
+                Origem: Calendário Oficial SEDU-ES
+              </span>
+            </>
+          )}
+        </div>
+
+        <h4 className="font-display text-sm font-bold text-[#0F172A]">
+          {event.title}
+        </h4>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#475569]">
+          <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[#0F172A]">
+            <Clock className="h-3.5 w-3.5 text-[#1C2F57]" />
+            <span>
+              {formatDateBr(event.date)} · {formatTimeRange(event)}
+            </span>
+          </span>
+          {event.location && (
+            <span className="inline-flex items-center gap-1.5">
+              <MapPin className="h-3.5 w-3.5 text-[#F08A1D]" />
+              <span>{event.location}</span>
+            </span>
+          )}
+        </div>
+
+        {event.description && (
+          <p className="text-xs leading-relaxed text-[#334155]">
+            {event.description}
+          </p>
+        )}
+      </div>
+
+      {canManage && (
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2F57] hover:bg-slate-50"
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            <span>Editar</span>
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#DC2626] hover:bg-red-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Excluir</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };

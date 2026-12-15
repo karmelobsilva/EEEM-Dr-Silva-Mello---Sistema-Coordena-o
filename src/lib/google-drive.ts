@@ -16,6 +16,7 @@ import {
 } from '../types/school';
 import { INITIAL_ADMIN_EMAIL } from './auth';
 import { turmaToFolderName } from './normalizers';
+import { mergeStrategicSeduEvents } from './sedu-sync';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
@@ -518,28 +519,37 @@ export async function ensureCarometroFolder(
 }
 
 export function createDefaultCalendarEvents(year: string, createdBy: string): CalendarEvent[] {
-  return [
+  const base: CalendarEvent[] = [
     {
       id: `cal-${year}-escola-01`,
       title: 'Acolhimento dos Estudantes — EEEM Dr. Silva Mello',
       date: `${year}-02-04`,
+      startTime: '07:30',
+      endTime: '12:00',
+      location: 'EEEM Dr. Silva Mello',
       category: 'LETIVO',
       turno: 'Ambos',
       description: 'Recepção institucional da equipe gestora e pedagógica no início do ano letivo.',
       anoLetivo: year,
       createdBy,
+      source: 'ESCOLA',
     },
     {
       id: `cal-${year}-escola-02`,
       title: 'Plantão Pedagógico e Reunião com Famílias — 1º Trimestre',
       date: `${year}-05-23`,
+      startTime: '08:00',
+      endTime: '12:00',
+      location: 'EEEM Dr. Silva Mello',
       category: 'REUNIAO',
       turno: 'Ambos',
       description: 'Atendimento às famílias e devolutiva pedagógica após o Conselho do 1º Trimestre.',
       anoLetivo: year,
       createdBy,
+      source: 'ESCOLA',
     },
   ];
+  return mergeStrategicSeduEvents(base, year).events;
 }
 
 export function getUserDisplayName(
@@ -598,6 +608,7 @@ export async function bootstrapDriveWorkspace(
     years: ['2025', '2026', '2027'],
     alertThreshold: 6,
     calendarEvents: createDefaultCalendarEvents('2026', normalizedUserEmail),
+    seduSyncedYears: ['2026'],
     espacosAlternativos: DEFAULT_SPACES,
     updatedAt: new Date().toISOString(),
   };
@@ -702,6 +713,21 @@ export async function bootstrapDriveWorkspace(
       })
     : [];
 
+  const syncedYears = Array.isArray(loadedConfig.seduSyncedYears)
+    ? [...loadedConfig.seduSyncedYears]
+    : [];
+  let calendarEvents = Array.isArray(loadedConfig.calendarEvents)
+    ? loadedConfig.calendarEvents
+    : createDefaultCalendarEvents('2026', normalizedUserEmail);
+
+  let needsAutoSaveSedu = false;
+  if (!syncedYears.includes('2026')) {
+    const merged = mergeStrategicSeduEvents(calendarEvents, '2026');
+    calendarEvents = merged.events;
+    syncedYears.push('2026');
+    needsAutoSaveSedu = true;
+  }
+
   const config: SystemConfig = {
     admins:
       Array.isArray(loadedConfig.admins) && loadedConfig.admins.length > 0
@@ -718,9 +744,8 @@ export async function bootstrapDriveWorkspace(
         : ['2025', '2026', '2027'],
     alertThreshold:
       typeof loadedConfig.alertThreshold === 'number' ? loadedConfig.alertThreshold : 6,
-    calendarEvents: Array.isArray(loadedConfig.calendarEvents)
-      ? loadedConfig.calendarEvents
-      : createDefaultCalendarEvents('2026', normalizedUserEmail),
+    calendarEvents,
+    seduSyncedYears: syncedYears,
     espacosAlternativos:
       Array.isArray(loadedConfig.espacosAlternativos) &&
       loadedConfig.espacosAlternativos.length > 0
@@ -728,6 +753,12 @@ export async function bootstrapDriveWorkspace(
         : DEFAULT_SPACES,
     updatedAt: loadedConfig.updatedAt || new Date().toISOString(),
   };
+
+  if (needsAutoSaveSedu) {
+    saveSystemConfig(accessToken, configFileId, config).catch(() => {
+      // Mantém sincronização disponível mesmo em acesso de leitura restrita
+    });
+  }
 
   const context: DriveWorkspaceContext = {
     rootFolderId,

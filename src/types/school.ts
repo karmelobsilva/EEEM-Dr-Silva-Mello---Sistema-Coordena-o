@@ -111,11 +111,17 @@ export interface CalendarEvent {
   title: string;
   date: string;
   endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  location?: string;
   category: CalendarEventCategory;
   turno: Turno | 'Ambos';
   description: string;
   anoLetivo: string;
   createdBy: string;
+  source?: 'ESCOLA' | 'SEDU';
+  seduOfficialId?: string;
+  seriesId?: string;
 }
 
 export interface SpaceResource {
@@ -148,6 +154,7 @@ export interface SystemConfig {
   years: string[];
   alertThreshold: number;
   calendarEvents: CalendarEvent[];
+  seduSyncedYears?: string[];
   espacosAlternativos?: SpaceResource[];
   updatedAt: string;
 }

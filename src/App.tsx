@@ -2331,8 +2331,30 @@ export default function App() {
   };
 
   const handleSaveCalendarEvents = async (nextEvents: CalendarEvent[]) => {
-    if (!config) return;
-    await handleSaveConfig({ ...config, calendarEvents: nextEvents });
+    if (!session || !driveCtx || !config) return;
+    const syncedYears = Array.from(
+      new Set([
+        ...(config.seduSyncedYears || []),
+        ...(anoLetivo === '2026' ? ['2026'] : []),
+      ])
+    );
+    const nextConfig: SystemConfig = {
+      ...config,
+      calendarEvents: nextEvents,
+      seduSyncedYears: syncedYears,
+    };
+    try {
+      await saveSystemConfig(session.accessToken, driveCtx.configFileId, nextConfig);
+      setConfig(nextConfig);
+      await appendSystemAudit({
+        actionType: 'PERMISSOES_ANO_LETIVO',
+        description: `Agenda do Calendário Escolar atualizada (${nextEvents.length} registro(s) salvo(s)).`,
+      });
+      showToast('success', 'Agenda escolar atualizada no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
   };
 
   const handleSaveReservations = async (nextReservations: SpaceReservation[]) => {
