@@ -61,6 +61,7 @@ const CONSELHO_TUTELAR_LABEL = 'Encaminhamento ao Conselho Tutelar / Rede de Pro
 
 const TIPOS_ENCAMINHAMENTO = [
   REUNIAO_RESPONSAVEIS_LABEL,
+  'Reunião com a Patrulha Escolar',
   'Acompanhamento Pedagógico / Mediação de Conflitos',
   CONSELHO_TUTELAR_LABEL,
   'Deliberação do Conselho de Escola',

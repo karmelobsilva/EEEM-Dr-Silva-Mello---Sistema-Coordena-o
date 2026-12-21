@@ -102,7 +102,13 @@ function getSundayOfWeek(iso: string): string {
 }
 
 function isAppointmentOverdue(c: ConvocacaoRecord, todayIso: string, nowHm: string): boolean {
-  if (c.status === 'CONCLUIDA' || c.status === 'ENCAMINHADA_CONSELHO_TUTELAR') return false;
+  if (
+    c.status === 'CONCLUIDA' ||
+    c.status === 'ENCAMINHADA_CONSELHO_TUTELAR' ||
+    c.status === 'SEM_RETORNO'
+  ) {
+    return false;
+  }
   if (!c.dataAtendimento) return false;
   if (c.dataAtendimento < todayIso) return true;
   if (c.dataAtendimento === todayIso && c.horarioAtendimento) {
@@ -211,7 +217,13 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
 
   // Filtros da lista de cards
   const [statusFilter, setStatusFilter] = useState<
-    'ATIVAS' | 'AGENDADA' | 'PENDENTE' | 'CONCLUIDA' | 'ENCAMINHADA_CONSELHO_TUTELAR' | 'TODAS'
+    | 'ATIVAS'
+    | 'AGENDADA'
+    | 'PENDENTE'
+    | 'SEM_RETORNO'
+    | 'CONCLUIDA'
+    | 'ENCAMINHADA_CONSELHO_TUTELAR'
+    | 'TODAS'
   >('ATIVAS');
   const [setorFilter, setSetorFilter] = useState<'TODOS' | ConvocacaoSetor>('TODOS');
   const [listTurnoFilter, setListTurnoFilter] = useState<'TODOS' | AgendaTurno>('TODOS');
@@ -466,6 +478,40 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
       setScheduleDateDraft(addDaysIso(todayIso, 1));
       setScheduleTimeDraft(record.horarioAtendimento || '08:00');
       setScheduleTurnoDraft(record.turnoAgenda);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Marcar Sem Retorno do Responsável (alimenta indicador 4 das Estatísticas)
+  const handleMarkSemRetorno = async (record: ConvocacaoRecord) => {
+    if (!canManage) return;
+    setIsSaving(true);
+    try {
+      const now = new Date().toISOString();
+      const attempt: ConvocacaoHistoricoTentativa = {
+        numero: record.numeroConvocacao,
+        dataConvocacao: record.dataConvocacao,
+        dataAtendimento: record.dataAtendimento,
+        horarioAtendimento: record.horarioAtendimento,
+        desfecho: 'SEM_RETORNO',
+        registradoPor: userDisplayName,
+        registradoEm: now,
+        observacao: 'Sem retorno do responsável após tentativa de contato/convocação.',
+      };
+      const next = convocacoes.map((c) =>
+        c.id === record.id
+          ? {
+              ...c,
+              status: 'SEM_RETORNO' as const,
+              semRetornoAt: now,
+              historicoTentativas: [...(c.historicoTentativas || []), attempt],
+              updated_at: now,
+            }
+          : c
+      );
+      await onSaveConvocacoes(next);
+      if (editingScheduleId === record.id) setEditingScheduleId(null);
     } finally {
       setIsSaving(false);
     }
@@ -1315,6 +1361,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                 { id: 'ATIVAS', label: 'Em Aberto' },
                 { id: 'AGENDADA', label: 'Agendadas' },
                 { id: 'PENDENTE', label: 'Sem Horário' },
+                { id: 'SEM_RETORNO', label: 'Sem Retorno' },
                 { id: 'CONCLUIDA', label: 'Concluídas' },
                 { id: 'ENCAMINHADA_CONSELHO_TUTELAR', label: 'Conselho Tutelar' },
                 { id: 'TODAS', label: 'Todas' },
@@ -1427,6 +1474,11 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                             <Gavel className="h-3 w-3 text-[#F08A1D]" />
                             Encaminhado ao Conselho Tutelar
                           </span>
+                        ) : c.status === 'SEM_RETORNO' ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-orange-300 bg-orange-50 px-2 py-0.5 text-[11px] font-bold text-orange-800">
+                            <AlertTriangle className="h-3 w-3" />
+                            Sem Retorno do Responsável
+                          </span>
                         ) : over ? (
                           <span className="inline-flex items-center gap-1 rounded-md bg-red-100 px-2 py-0.5 text-[11px] font-bold text-[#DC2626]">
                             <AlertTriangle className="h-3 w-3" />
@@ -1532,6 +1584,18 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                     <UserX className="h-3.5 w-3.5" />
                                     <span>Não Compareceu</span>
                                   </button>
+
+                                  {c.status !== 'SEM_RETORNO' && (
+                                    <button
+                                      type="button"
+                                      disabled={isSaving}
+                                      onClick={() => handleMarkSemRetorno(c)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-xs font-semibold text-orange-800 hover:bg-orange-100 disabled:opacity-50"
+                                    >
+                                      <AlertTriangle className="h-3.5 w-3.5" />
+                                      <span>Sem Retorno do Responsável</span>
+                                    </button>
+                                  )}
                                 </>
                               )}
 
@@ -1659,6 +1723,8 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                                   ? 'Atendimento Concluído'
                                   : h.desfecho === 'CONSELHO_TUTELAR'
                                   ? 'Encaminhado ao Conselho Tutelar'
+                                  : h.desfecho === 'SEM_RETORNO'
+                                  ? 'Sem Retorno do Responsável'
                                   : 'Não Compareceu'}{' '}
                                 {h.dataAtendimento
                                   ? `(previsto para ${formatDateBr(h.dataAtendimento)}${

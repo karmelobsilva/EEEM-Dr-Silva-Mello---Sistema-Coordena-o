@@ -145,11 +145,11 @@ const TURNO_STYLES: Record<
   },
   Ambos: {
     label: 'Ambos os Turnos (Matutino e Integral)',
-    shortLabel: 'Ambos os Turnos',
-    swatch: 'bg-indigo-600',
-    dayCell: 'bg-indigo-600 text-white hover:bg-indigo-700',
-    cardSurface: 'border-indigo-200 bg-indigo-50/70',
-    textColor: 'text-indigo-900',
+    shortLabel: 'Matutino e Integral',
+    swatch: 'bg-orange-500',
+    dayCell: 'bg-orange-500 text-white hover:bg-orange-600',
+    cardSurface: 'border-orange-400 bg-orange-100/80',
+    textColor: 'text-orange-800',
   },
 };
 
@@ -191,6 +191,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
   const canManage = userRole === 'ADMIN' || permissions.gerenciarCalendario;
 
   const [activeTab, setActiveTab] = useState<'escola' | 'oficial'>('escola');
+  const [trimesterView, setTrimesterView] = useState<'1' | '2' | '3' | 'TODOS'>('TODOS');
   const [showPdfModal, setShowPdfModal] = useState(false);
 
   // Filtros da Agenda Unificada
@@ -462,6 +463,7 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
       (t) => targetDate >= t.startDate && targetDate <= t.endDate
     );
     if (matchedTrimester) {
+      setTrimesterView((prev) => (prev === 'TODOS' ? 'TODOS' : matchedTrimester.key));
       setSelectedDayByTrimester((prev) => ({
         ...prev,
         [matchedTrimester.key]: targetDate,
@@ -469,6 +471,11 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
     }
     setActiveTab('escola');
   };
+
+  const visibleTrimesters = useMemo(() => {
+    if (trimesterView === 'TODOS') return trimesterSpecs;
+    return trimesterSpecs.filter((t) => t.key === trimesterView);
+  }, [trimesterSpecs, trimesterView]);
 
   return (
     <div className="space-y-6">
@@ -570,8 +577,57 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
 
       {activeTab === 'escola' ? (
         <div className="space-y-6">
-          {/* Barra Unificada: Legenda das 3 Cores por Turno + Filtros */}
-          <section className="rounded-xl border border-[#E2E8F0] bg-white px-6 py-4">
+          {/* Alternância rápida entre os 3 Trimestres + Legenda das 3 Cores por Turno + Filtros */}
+          <section className="rounded-xl border border-[#E2E8F0] bg-white px-6 py-4 space-y-4">
+            <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+              <div
+                className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1"
+                role="tablist"
+                aria-label="Selecionar trimestre da Agenda da Escola"
+              >
+                {(
+                  [
+                    { key: '1', label: '1º Trimestre' },
+                    { key: '2', label: '2º Trimestre' },
+                    { key: '3', label: '3º Trimestre' },
+                    { key: 'TODOS', label: 'Todos os Trimestres' },
+                  ] as const
+                ).map((item) => {
+                  const isActive = trimesterView === item.key;
+                  const count =
+                    item.key === 'TODOS'
+                      ? yearEvents.length
+                      : (() => {
+                          const spec = trimesterSpecs.find((t) => t.key === item.key);
+                          if (!spec) return 0;
+                          return yearEvents.filter(
+                            (ev) => ev.date >= spec.startDate && ev.date <= spec.endDate
+                          ).length;
+                        })();
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setTrimesterView(item.key)}
+                      className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                        isActive
+                          ? 'bg-[#1C2F57] text-white shadow-xs'
+                          : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {item.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span className="text-[11px] font-medium text-[#475569]">
+                Exibindo {visibleTrimesters.length === 3 ? 'os 3 trimestres do ano letivo' : `${visibleTrimesters[0]?.title || ''}`}
+              </span>
+            </div>
+
             <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
                 <span className="font-semibold text-[#1C2F57]">
@@ -622,8 +678,8 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
             </div>
           </section>
 
-          {/* 3 Painéis Trimestrais */}
-          {trimesterSpecs.map((trimester) => (
+          {/* Painéis Trimestrais (filtrados pelo botão segmentado) */}
+          {visibleTrimesters.map((trimester) => (
             <TrimesterPanel
               key={trimester.key}
               anoLetivo={anoLetivo}
@@ -1355,7 +1411,7 @@ const TrimesterPanel: React.FC<TrimesterPanelProps> = ({
                       {dayEvents.length > 1 && (
                         <span
                           aria-hidden="true"
-                          className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[#F08A1D]"
+                          className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-white ring-1 ring-[#1C2F57]/35"
                         />
                       )}
                     </button>

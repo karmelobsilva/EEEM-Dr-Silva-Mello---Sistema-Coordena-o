@@ -15,6 +15,7 @@ export type ConvocacaoStatus =
   | 'AGENDADA'
   | 'CONCLUIDA'
   | 'NAO_COMPARECEU'
+  | 'SEM_RETORNO'
   | 'ENCAMINHADA_CONSELHO_TUTELAR';
 
 export interface UserPermissions {
@@ -175,6 +176,25 @@ export interface HistoricoAnoAnterior {
 
 export type StudentStatus = 'Ativo' | 'Transferido';
 
+export interface PatrulhaEscolarRecord {
+  id: string;
+  data: string;
+  observacao?: string;
+  registradoPor: string;
+  created_at: string;
+}
+
+export interface StudentTransferRecord {
+  tipo: 'INTERNA' | 'EXTERNA';
+  data: string;
+  origemTurno: Turno;
+  origemTurma: string;
+  destinoTurno?: Turno;
+  destinoTurma?: string;
+  registradoPor: string;
+  created_at: string;
+}
+
 export interface Student {
   student_id: string;
   id_seges?: string;
@@ -194,6 +214,10 @@ export interface Student {
   historico_2025?: string;
   historico_ano_anterior?: HistoricoAnoAnterior;
   acompanhamentos?: AcompanhamentoSetorial[];
+  pedagogico_pais_comunicados?: boolean;
+  pedagogico_comunicado_data?: string;
+  patrulha_escolar_registros?: PatrulhaEscolarRecord[];
+  transfer_history?: StudentTransferRecord[];
   status?: StudentStatus;
   data_transferencia?: string;
   google_doc_id?: string;
@@ -216,6 +240,7 @@ export interface Occurrence {
   relato: string;
   medida_aplicada: string;
   suspensao_dias?: number;
+  assinado_proprio_estudante?: boolean;
   responsavel_registro: string;
   created_at: string;
   updated_at: string;
@@ -245,7 +270,7 @@ export interface ConvocacaoHistoricoTentativa {
   dataConvocacao: string;
   dataAtendimento?: string;
   horarioAtendimento?: string;
-  desfecho: 'CONCLUIDA' | 'NAO_COMPARECEU' | 'CONSELHO_TUTELAR';
+  desfecho: 'CONCLUIDA' | 'NAO_COMPARECEU' | 'SEM_RETORNO' | 'CONSELHO_TUTELAR';
   registradoPor: string;
   registradoEm: string;
   observacao?: string;
@@ -268,6 +293,8 @@ export interface ConvocacaoRecord {
   status: ConvocacaoStatus;
   observacoes?: string;
   concluidoAt?: string;
+  semRetornoAt?: string;
+  assinado_proprio_estudante?: boolean;
   termoCienciaAdicionadoAt?: string;
   encaminhadoConselhoTutelarAt?: string;
   historicoTentativas: ConvocacaoHistoricoTentativa[];

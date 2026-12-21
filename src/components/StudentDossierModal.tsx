@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Save,
   Shield,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -94,6 +95,24 @@ interface StudentDossierModalProps {
     record: ConvocacaoRecord,
     student: Student
   ) => Promise<void>;
+  onToggleConvocacaoAssinaturaMaiorIdade?: (
+    record: ConvocacaoRecord,
+    value: boolean
+  ) => Promise<void>;
+  onSavePedagogicoComunicado?: (
+    student: Student,
+    comunicado: boolean,
+    data?: string
+  ) => Promise<void>;
+  onAddPatrulhaEscolarRegistro?: (
+    student: Student,
+    data: string,
+    observacao?: string
+  ) => Promise<void>;
+  onRemovePatrulhaEscolarRegistro?: (
+    student: Student,
+    registroId: string
+  ) => Promise<void>;
   onOpenResetAlert?: (student: Student) => void;
   onClose: () => void;
 }
@@ -116,6 +135,10 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   onUpdateOccurrence,
   onConcludeConvocacao,
   onAddTermoCienciaDoc,
+  onToggleConvocacaoAssinaturaMaiorIdade,
+  onSavePedagogicoComunicado,
+  onAddPatrulhaEscolarRegistro,
+  onRemovePatrulhaEscolarRegistro,
   onOpenResetAlert,
   onClose,
 }) => {
@@ -145,6 +168,7 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
     'NENHUMA' | '2' | '5' | 'OUTRA'
   >('NENHUMA');
   const [editSuspensaoDiasCustom, setEditSuspensaoDiasCustom] = useState('1');
+  const [editAssinadoMaiorIdade, setEditAssinadoMaiorIdade] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingOcc, setIsSavingOcc] = useState(false);
 
@@ -153,7 +177,21 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   const [insertingTermoConvId, setInsertingTermoConvId] = useState<string | null>(
     null
   );
+  const [togglingMaiorIdadeConvId, setTogglingMaiorIdadeConvId] = useState<string | null>(
+    null
+  );
   const [attendanceError, setAttendanceError] = useState<string | null>(null);
+
+  // Estados para indicadores institucionais: Lista do Pedagógico & Patrulha Escolar
+  const todayIsoLocal = new Date().toISOString().slice(0, 10);
+  const [pedagogicoComunicado, setPedagogicoComunicado] = useState(false);
+  const [pedagogicoData, setPedagogicoData] = useState(todayIsoLocal);
+  const [isSavingPedagogico, setIsSavingPedagogico] = useState(false);
+  const [pedagogicoSavedMsg, setPedagogicoSavedMsg] = useState<string | null>(null);
+
+  const [patrulhaData, setPatrulhaData] = useState(todayIsoLocal);
+  const [patrulhaObs, setPatrulhaObs] = useState('');
+  const [isSavingPatrulha, setIsSavingPatrulha] = useState(false);
 
   useEffect(() => {
     if (!student) {
@@ -172,8 +210,13 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
       setEditingOcc(null);
       setEditError(null);
       setAttendanceError(null);
+      setPedagogicoComunicado(Boolean(student.pedagogico_pais_comunicados));
+      setPedagogicoData(student.pedagogico_comunicado_data || todayIsoLocal);
+      setPedagogicoSavedMsg(null);
+      setPatrulhaData(todayIsoLocal);
+      setPatrulhaObs('');
     }
-  }, [student]);
+  }, [student, todayIsoLocal]);
 
   // Auto-save com debounce de 1,5s após alteração dos campos do ano anterior
   useEffect(() => {
@@ -256,6 +299,7 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
       setEditSuspensaoOption('NENHUMA');
       setEditSuspensaoDiasCustom('1');
     }
+    setEditAssinadoMaiorIdade(Boolean(occ.assinado_proprio_estudante));
     setEditError(null);
   };
 
@@ -304,6 +348,7 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
       relato: editRelato.trim(),
       medida_aplicada: finalMedida,
       suspensao_dias: resolvedSuspensaoDias,
+      assinado_proprio_estudante: editAssinadoMaiorIdade || undefined,
       updated_at: new Date().toISOString(),
     };
 
@@ -646,6 +691,8 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                                   ? 'Atendimento Agendado'
                                   : conv.status === 'NAO_COMPARECEU'
                                   ? 'Não Compareceu'
+                                  : conv.status === 'SEM_RETORNO'
+                                  ? 'Sem Retorno do Responsável'
                                   : 'Aguardando Atendimento'}
                               </span>
                             )}
@@ -751,6 +798,32 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                         </p>
                       )}
 
+                      {onToggleConvocacaoAssinaturaMaiorIdade && (
+                        <label className="flex items-start gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px] text-[#0F172A] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={togglingMaiorIdadeConvId === conv.id}
+                            checked={Boolean(conv.assinado_proprio_estudante)}
+                            onChange={async (e) => {
+                              const nextVal = e.target.checked;
+                              setTogglingMaiorIdadeConvId(conv.id);
+                              try {
+                                await onToggleConvocacaoAssinaturaMaiorIdade(conv, nextVal);
+                              } finally {
+                                setTogglingMaiorIdadeConvId(null);
+                              }
+                            }}
+                            className="mt-0.5 h-3.5 w-3.5 accent-[#1C2F57] shrink-0"
+                          />
+                          <span>
+                            <strong className="text-[#1C2F57]">
+                              Assinado pelo próprio estudante (maior de idade)
+                            </strong>{' '}
+                            devido ao não comparecimento do responsável.
+                          </span>
+                        </label>
+                      )}
+
                       {conv.termoCienciaAdicionadoAt && (
                         <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
                           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -764,6 +837,175 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* Bloco 1.5: Registros Institucionais (Lista do Pedagógico & Patrulha Escolar) */}
+          {(onSavePedagogicoComunicado || onAddPatrulhaEscolarRegistro) && (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {onSavePedagogicoComunicado && (
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1C2F57]">
+                      <UserCheck className="h-4 w-4 text-[#F08A1D]" />
+                      <span>Lista do Pedagógico — Comunicação</span>
+                    </div>
+                    {pedagogicoSavedMsg && (
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        {pedagogicoSavedMsg}
+                      </span>
+                    )}
+                  </div>
+
+                  <label className="flex items-start gap-2.5 text-xs text-[#0F172A] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pedagogicoComunicado}
+                      onChange={(e) => setPedagogicoComunicado(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#1C2F57] shrink-0"
+                    />
+                    <span>
+                      <strong>Responsáveis comunicados (Lista do Pedagógico)</strong>
+                    </span>
+                  </label>
+
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[140px]">
+                      <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                        Data da comunicação
+                      </label>
+                      <input
+                        type="date"
+                        value={pedagogicoData}
+                        disabled={!pedagogicoComunicado}
+                        onChange={(e) => setPedagogicoData(e.target.value)}
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F172A] disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSavingPedagogico}
+                      onClick={async () => {
+                        setIsSavingPedagogico(true);
+                        setPedagogicoSavedMsg(null);
+                        try {
+                          await onSavePedagogicoComunicado(
+                            student,
+                            pedagogicoComunicado,
+                            pedagogicoComunicado ? pedagogicoData : undefined
+                          );
+                          setPedagogicoSavedMsg('Salvo');
+                        } finally {
+                          setIsSavingPedagogico(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>{isSavingPedagogico ? 'Salvando...' : 'Salvar'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {onAddPatrulhaEscolarRegistro && (
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1C2F57]">
+                      <Shield className="h-4 w-4 text-[#F08A1D]" />
+                      <span>Reunião com a Patrulha Escolar</span>
+                    </div>
+                    <span className="font-mono text-[11px] font-semibold text-[#475569] tabular-nums">
+                      {(student.patrulha_escolar_registros || []).length} registro(s)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 sm:items-end">
+                    <div className="sm:col-span-5">
+                      <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                        Data da reunião
+                      </label>
+                      <input
+                        type="date"
+                        value={patrulhaData}
+                        onChange={(e) => setPatrulhaData(e.target.value)}
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
+                      />
+                    </div>
+                    <div className="sm:col-span-7">
+                      <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                        Observação breve (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={patrulhaObs}
+                        onChange={(e) => setPatrulhaObs(e.target.value)}
+                        placeholder="Ex.: Orientação preventiva..."
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs text-[#0F172A]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isSavingPatrulha || !patrulhaData}
+                      onClick={async () => {
+                        setIsSavingPatrulha(true);
+                        try {
+                          await onAddPatrulhaEscolarRegistro(
+                            student,
+                            patrulhaData,
+                            patrulhaObs.trim() || undefined
+                          );
+                          setPatrulhaObs('');
+                        } finally {
+                          setIsSavingPatrulha(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2F57] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#142240] disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>
+                        {isSavingPatrulha
+                          ? 'Registrando...'
+                          : 'Registrar Reunião com Patrulha'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {(student.patrulha_escolar_registros || []).length > 0 && (
+                    <ul className="space-y-1.5 border-t border-[#E2E8F0] pt-2.5 text-[11px]">
+                      {(student.patrulha_escolar_registros || [])
+                        .slice()
+                        .sort((a, b) => b.data.localeCompare(a.data))
+                        .map((reg) => (
+                          <li
+                            key={reg.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5"
+                          >
+                            <span className="min-w-0 truncate text-[#0F172A]">
+                              <strong className="font-mono tabular-nums text-[#1C2F57]">
+                                {formatDateBr(reg.data)}
+                              </strong>
+                              {reg.observacao ? ` · ${reg.observacao}` : ''}
+                            </span>
+                            {onRemovePatrulhaEscolarRegistro && (
+                              <button
+                                type="button"
+                                onClick={() => onRemovePatrulhaEscolarRegistro(student, reg.id)}
+                                title="Remover registro"
+                                className="rounded p-1 text-[#DC2626] hover:bg-red-50 shrink-0"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -960,6 +1202,11 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                           {suspDays && suspDays > 0 && (
                             <span className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-bold text-[#DC2626]">
                               Suspensão: {suspDays} dia(s)
+                            </span>
+                          )}
+                          {occ.assinado_proprio_estudante && (
+                            <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-900">
+                              Assinado pelo próprio estudante (18+)
                             </span>
                           )}
                         </div>
@@ -1194,6 +1441,21 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                   className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editAssinadoMaiorIdade}
+                  onChange={(e) => setEditAssinadoMaiorIdade(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-[#1C2F57] shrink-0"
+                />
+                <span>
+                  <strong className="text-[#1C2F57]">
+                    Assinado pelo próprio estudante (maior de idade)
+                  </strong>{' '}
+                  devido ao não comparecimento do responsável.
+                </span>
+              </label>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
                 <button

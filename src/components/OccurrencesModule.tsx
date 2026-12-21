@@ -86,6 +86,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
   const [medidaAplicada, setMedidaAplicada] = useState<string>('');
   const [suspensaoOption, setSuspensaoOption] = useState<'NENHUMA' | '2' | '5' | 'OUTRA'>('NENHUMA');
   const [suspensaoDiasCustom, setSuspensaoDiasCustom] = useState<string>('1');
+  const [assinadoProprioEstudante, setAssinadoProprioEstudante] = useState(false);
 
   const [historySearch, setHistorySearch] = useState('');
   const [historyFilterClass, setHistoryFilterClass] = useState<
@@ -206,6 +207,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
     setMedidaAplicada('');
     setSuspensaoOption('NENHUMA');
     setSuspensaoDiasCustom('1');
+    setAssinadoProprioEstudante(false);
     setFormError(null);
   };
 
@@ -238,6 +240,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
       setSuspensaoOption('NENHUMA');
       setSuspensaoDiasCustom('1');
     }
+    setAssinadoProprioEstudante(Boolean(occ.assinado_proprio_estudante));
     setFormError(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -313,6 +316,7 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
       relato: relato.trim(),
       medida_aplicada: finalMedida,
       suspensao_dias: resolvedSuspensaoDias,
+      assinado_proprio_estudante: assinadoProprioEstudante || undefined,
       responsavel_registro: userDisplayName,
       created_at: existing?.created_at || now,
       updated_at: now,
@@ -675,6 +679,21 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                 </div>
               </div>
 
+              <label className="flex items-start gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#0F172A] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={assinadoProprioEstudante}
+                  onChange={(e) => setAssinadoProprioEstudante(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-[#1C2F57] shrink-0"
+                />
+                <span>
+                  <strong className="text-[#1C2F57]">
+                    Assinado pelo próprio estudante (maior de idade)
+                  </strong>{' '}
+                  devido ao não comparecimento do responsável.
+                </span>
+              </label>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 {selectedStudent && canViewDossier ? (
                   <button
@@ -866,6 +885,11 @@ export const OccurrencesModule: React.FC<OccurrencesModuleProps> = ({
                           {typeof occ.suspensao_dias === 'number' && occ.suspensao_dias > 0 && (
                             <span className="rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-[#DC2626] whitespace-nowrap">
                               Suspensão: {occ.suspensao_dias} dia(s)
+                            </span>
+                          )}
+                          {occ.assinado_proprio_estudante && (
+                            <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900 whitespace-nowrap">
+                              Assin. próprio estudante (18+)
                             </span>
                           )}
                         </div>

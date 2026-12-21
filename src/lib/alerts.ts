@@ -157,3 +157,9 @@ export function isConselhoTutelarLog(log: AlertResetLog): boolean {
   const tipo = stripAccentsLower(log.tipo_encaminhamento || '');
   return tipo.includes('conselho tutelar');
 }
+
+export function isPatrulhaEscolarLog(log: AlertResetLog): boolean {
+  const tipo = stripAccentsLower(log.tipo_encaminhamento || '');
+  const desc = stripAccentsLower(log.justificativa || '');
+  return tipo.includes('patrulha escolar') || desc.includes('patrulha escolar');
+}

@@ -12,8 +12,10 @@ import {
   FULL_ADMIN_PERMISSIONS,
   HistoricoAnoAnterior,
   Occurrence,
+  PatrulhaEscolarRecord,
   SpaceReservation,
   Student,
+  StudentTransferRecord,
   SystemAuditActionType,
   SystemAuditEntry,
   SystemConfig,
@@ -513,6 +515,7 @@ export default function App() {
       if (
         c.status === 'CONCLUIDA' ||
         c.status === 'ENCAMINHADA_CONSELHO_TUTELAR' ||
+        c.status === 'SEM_RETORNO' ||
         !c.dataAtendimento
       ) {
         return false;
@@ -1607,10 +1610,21 @@ export default function App() {
       }
 
       const now = new Date().toISOString();
+      const transferEntry: StudentTransferRecord = {
+        tipo: 'INTERNA',
+        data: now.slice(0, 10),
+        origemTurno: originTurno,
+        origemTurma: originTurma,
+        destinoTurno: destTurno,
+        destinoTurma: normalizedDestTurma,
+        registradoPor: userDisplayName,
+        created_at: now,
+      };
       const updatedStudentBase: Student = {
         ...student,
         turma: normalizedDestTurma,
         turno: destTurno,
+        transfer_history: [...(student.transfer_history || []), transferEntry],
         updated_at: now,
       };
 
@@ -1816,10 +1830,19 @@ export default function App() {
       );
 
       const now = new Date().toISOString();
+      const transferEntry: StudentTransferRecord = {
+        tipo: 'EXTERNA',
+        data: transferDate,
+        origemTurno: originTurno,
+        origemTurma: originTurma,
+        registradoPor: userDisplayName,
+        created_at: now,
+      };
       const updatedStudentBase: Student = {
         ...student,
         status: 'Transferido',
         data_transferencia: transferDate,
+        transfer_history: [...(student.transfer_history || []), transferEntry],
         updated_at: now,
       };
 
@@ -2467,6 +2490,179 @@ export default function App() {
       showToast('success', 'Acompanhamento setorial atualizado (uso interno).');
     } catch (err) {
       handleApiError(err);
+    }
+  };
+
+  const handleToggleConvocacaoAssinaturaMaiorIdade = async (
+    record: ConvocacaoRecord,
+    value: boolean
+  ) => {
+    if (!session || !driveCtx) return;
+    try {
+      const now = new Date().toISOString();
+      const nextConvocacoes = convocacoes.map((c) =>
+        c.id === record.id
+          ? {
+              ...c,
+              assinado_proprio_estudante: value || undefined,
+              updated_at: now,
+            }
+          : c
+      );
+      await saveConvocacoes(session.accessToken, driveCtx, nextConvocacoes);
+      setConvocacoes(nextConvocacoes);
+      await appendSystemAudit({
+        actionType: 'CONVOCACAO_ATENDIMENTO',
+        description: value
+          ? `Termo da ${record.numeroConvocacao}ª convocação marcado como assinado pelo próprio estudante (maior de idade).`
+          : `Marcação de assinatura pelo próprio estudante removida da ${record.numeroConvocacao}ª convocação.`,
+        studentName: record.student_name,
+        turma: record.turma,
+        targetTurno: record.student_turno,
+      });
+      showToast(
+        'success',
+        value
+          ? 'Marcado como assinado pelo próprio estudante (maior de idade).'
+          : 'Marcação atualizada.'
+      );
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleSavePedagogicoComunicado = async (
+    student: Student,
+    comunicado: boolean,
+    data?: string
+  ) => {
+    if (!session || !driveCtx) return;
+    const shiftKey = `${anoLetivo}_${student.turno}`;
+    const shiftIds = driveCtx.shiftIds[shiftKey];
+    if (!shiftIds) return;
+    try {
+      const bundle = shiftBundles[shiftKey] || currentBundle;
+      const now = new Date().toISOString();
+      const updatedStudent: Student = {
+        ...student,
+        pedagogico_pais_comunicados: comunicado || undefined,
+        pedagogico_comunicado_data: comunicado ? data || now.slice(0, 10) : undefined,
+        updated_at: now,
+      };
+      const nextStudents = bundle.students.map((s) =>
+        s.student_id === updatedStudent.student_id ? updatedStudent : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: { ...bundle, students: nextStudents },
+      }));
+      setDossierStudent((prev) =>
+        prev?.student_id === updatedStudent.student_id ? updatedStudent : prev
+      );
+      await appendSystemAudit({
+        actionType: 'ACOMPANHAMENTO_SETORIAL',
+        description: comunicado
+          ? `Responsáveis comunicados (Lista do Pedagógico) em ${formatDateBr(data || now.slice(0, 10))}.`
+          : 'Marcação de comunicação de responsáveis (Lista do Pedagógico) removida.',
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+      });
+      showToast('success', 'Status da Lista do Pedagógico salvo no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleAddPatrulhaEscolarRegistro = async (
+    student: Student,
+    data: string,
+    observacao?: string
+  ) => {
+    if (!session || !driveCtx) return;
+    const shiftKey = `${anoLetivo}_${student.turno}`;
+    const shiftIds = driveCtx.shiftIds[shiftKey];
+    if (!shiftIds) return;
+    try {
+      const bundle = shiftBundles[shiftKey] || currentBundle;
+      const now = new Date().toISOString();
+      const newEntry: PatrulhaEscolarRecord = {
+        id: generateUuid(),
+        data,
+        observacao,
+        registradoPor: userDisplayName,
+        created_at: now,
+      };
+      const updatedStudent: Student = {
+        ...student,
+        patrulha_escolar_registros: [
+          ...(student.patrulha_escolar_registros || []),
+          newEntry,
+        ],
+        updated_at: now,
+      };
+      const nextStudents = bundle.students.map((s) =>
+        s.student_id === updatedStudent.student_id ? updatedStudent : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: { ...bundle, students: nextStudents },
+      }));
+      setDossierStudent((prev) =>
+        prev?.student_id === updatedStudent.student_id ? updatedStudent : prev
+      );
+      await appendSystemAudit({
+        actionType: 'ALERTA_ENCAMINHAMENTO',
+        description: `Reunião com a Patrulha Escolar registrada em ${formatDateBr(data)}${observacao ? ` — ${observacao}` : ''}.`,
+        studentName: student.nome_completo,
+        turma: student.turma,
+        targetTurno: student.turno,
+      });
+      showToast('success', 'Reunião com a Patrulha Escolar registrada no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
+  const handleRemovePatrulhaEscolarRegistro = async (
+    student: Student,
+    registroId: string
+  ) => {
+    if (!session || !driveCtx) return;
+    const shiftKey = `${anoLetivo}_${student.turno}`;
+    const shiftIds = driveCtx.shiftIds[shiftKey];
+    if (!shiftIds) return;
+    try {
+      const bundle = shiftBundles[shiftKey] || currentBundle;
+      const now = new Date().toISOString();
+      const nextList = (student.patrulha_escolar_registros || []).filter(
+        (r) => r.id !== registroId
+      );
+      const updatedStudent: Student = {
+        ...student,
+        patrulha_escolar_registros: nextList.length > 0 ? nextList : undefined,
+        updated_at: now,
+      };
+      const nextStudents = bundle.students.map((s) =>
+        s.student_id === updatedStudent.student_id ? updatedStudent : s
+      );
+      await saveStudentsJson(session.accessToken, shiftIds, nextStudents);
+      setShiftBundles((prev) => ({
+        ...prev,
+        [shiftKey]: { ...bundle, students: nextStudents },
+      }));
+      setDossierStudent((prev) =>
+        prev?.student_id === updatedStudent.student_id ? updatedStudent : prev
+      );
+      showToast('success', 'Registro da Patrulha Escolar removido.');
+    } catch (err) {
+      handleApiError(err);
+      throw err;
     }
   };
 
@@ -3317,6 +3513,10 @@ export default function App() {
         onUpdateOccurrence={(occ) => handleSaveOccurrence(occ, true)}
         onConcludeConvocacao={handleConcludeConvocacaoFromDossier}
         onAddTermoCienciaDoc={handleAddTermoCienciaDoc}
+        onToggleConvocacaoAssinaturaMaiorIdade={handleToggleConvocacaoAssinaturaMaiorIdade}
+        onSavePedagogicoComunicado={handleSavePedagogicoComunicado}
+        onAddPatrulhaEscolarRegistro={handleAddPatrulhaEscolarRegistro}
+        onRemovePatrulhaEscolarRegistro={handleRemovePatrulhaEscolarRegistro}
         onOpenResetAlert={() => {
           setDossierStudent(null);
           setActiveModule('alertas');
