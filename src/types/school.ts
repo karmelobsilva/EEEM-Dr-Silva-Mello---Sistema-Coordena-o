@@ -38,6 +38,8 @@ export interface UserPermissions {
   visualizarRegimento: boolean;
   visualizarCarometro: boolean;
   pode_reservar_espacos: boolean;
+  visualizarArmarios: boolean;
+  gerenciarArmarios: boolean;
   acessarAdministracao: boolean;
 }
 
@@ -61,6 +63,8 @@ export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
   visualizarRegimento: true,
   visualizarCarometro: true,
   pode_reservar_espacos: false,
+  visualizarArmarios: true,
+  gerenciarArmarios: false,
   acessarAdministracao: false,
 };
 
@@ -84,6 +88,8 @@ export const FULL_ADMIN_PERMISSIONS: UserPermissions = {
   visualizarRegimento: true,
   visualizarCarometro: true,
   pode_reservar_espacos: true,
+  visualizarArmarios: true,
+  gerenciarArmarios: true,
   acessarAdministracao: true,
 };
 
@@ -146,6 +152,46 @@ export interface SpaceReservation {
   observacoes?: string;
   created_at: string;
   updated_at: string;
+}
+
+export type LockerSector =
+  | 'Corredor 1'
+  | 'Hall da Coordenação'
+  | 'Corredor 2'
+  | 'Corredor da Biblioteca';
+
+export type LockerStatus = 'VAZIO' | 'OCUPADO' | 'MANUTENCAO';
+
+export interface LockerBlock {
+  id: string;
+  nome: string;
+  setor: LockerSector;
+  numeroInicial: number;
+  quantidade: 16;
+  criadoPor: string;
+  created_at: string;
+}
+
+export interface LockerRecord {
+  id: string;
+  blockId: string;
+  numero: number;
+  setor: LockerSector;
+  status: LockerStatus;
+  student_id?: string;
+  student_name?: string;
+  turma?: string;
+  turno?: Turno;
+  observacao?: string;
+  assignedAt?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface LockersData {
+  blocos: LockerBlock[];
+  armarios: LockerRecord[];
+  updatedAt: string;
 }
 
 export interface SystemConfig {
@@ -337,7 +383,8 @@ export type SystemAuditActionType =
   | 'ACOMPANHAMENTO_SETORIAL'
   | 'PERMISSOES_ANO_LETIVO'
   | 'ALERTA_ENCAMINHAMENTO'
-  | 'TRANSFERENCIA_ESTUDANTE';
+  | 'TRANSFERENCIA_ESTUDANTE'
+  | 'GESTAO_ARMARIOS';
 
 export interface SystemAuditEntry {
   id: string;
@@ -359,6 +406,7 @@ export interface DriveWorkspaceContext {
   configFileId: string;
   reservationsFileId?: string;
   convocacoesFileId?: string;
+  armariosFileId?: string;
   systemAuditFileId?: string;
   carometroFolderId?: string;
   yearFolderIds: Record<string, string>;

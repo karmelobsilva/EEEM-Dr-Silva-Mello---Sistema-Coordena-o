@@ -6,6 +6,7 @@ import {
   DEFAULT_USER_PERMISSIONS,
   DriveShiftIds,
   DriveWorkspaceContext,
+  LockersData,
   Occurrence,
   SpaceReservation,
   SpaceResource,
@@ -28,6 +29,7 @@ export const AUDIT_LOG_FILE_NAME = 'log_auditoria_alertas.json';
 export const ATRASOS_FILE_NAME = 'base_atrasos.json';
 export const RESERVATIONS_FILE_NAME = 'reservas_espacos.json';
 export const CONVOCACOES_FILE_NAME = 'convocacoes_agenda.json';
+export const LOCKERS_FILE_NAME = 'armarios.json';
 export const SYSTEM_AUDIT_LOG_FILE_NAME = 'log_auditoria_sistema.json';
 export const CAROMETRO_FOLDER_NAME = 'Carometro_Fotos';
 
@@ -702,6 +704,11 @@ export async function bootstrapDriveWorkspace(
                 ? Boolean(rawPerms.visualizarCarometro)
                 : DEFAULT_USER_PERMISSIONS.visualizarCarometro,
             pode_reservar_espacos: Boolean(rawPerms.pode_reservar_espacos),
+            visualizarArmarios:
+              rawPerms.visualizarArmarios !== undefined
+                ? Boolean(rawPerms.visualizarArmarios)
+                : true,
+            gerenciarArmarios: Boolean(rawPerms.gerenciarArmarios),
             acessarAdministracao: Boolean(rawPerms.acessarAdministracao),
             visualizarAcompanhamentoSetorial: Boolean(
               rawPerms.visualizarAcompanhamentoSetorial
@@ -851,6 +858,70 @@ export async function saveConvocacoes(
     return;
   }
   await writeJsonFile(accessToken, ctx.convocacoesFileId, convocacoes);
+}
+
+function normalizeLockersData(raw: unknown): LockersData {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Partial<LockersData>;
+    return {
+      blocos: Array.isArray(obj.blocos) ? obj.blocos : [],
+      armarios: Array.isArray(obj.armarios) ? obj.armarios : [],
+      updatedAt:
+        typeof obj.updatedAt === 'string' && obj.updatedAt
+          ? obj.updatedAt
+          : new Date().toISOString(),
+    };
+  }
+  return {
+    blocos: [],
+    armarios: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function loadLockersData(
+  accessToken: string,
+  ctx: DriveWorkspaceContext
+): Promise<LockersData> {
+  const fallback: LockersData = {
+    blocos: [],
+    armarios: [],
+    updatedAt: new Date().toISOString(),
+  };
+  if (ctx.armariosFileId) {
+    const data = await readJsonFile<LockersData>(accessToken, ctx.armariosFileId);
+    return normalizeLockersData(data);
+  }
+  const res = await ensureJsonFile<LockersData>(
+    accessToken,
+    LOCKERS_FILE_NAME,
+    ctx.rootFolderId,
+    fallback
+  );
+  ctx.armariosFileId = res.fileId;
+  return normalizeLockersData(res.data);
+}
+
+export async function saveLockersData(
+  accessToken: string,
+  ctx: DriveWorkspaceContext,
+  lockersData: LockersData
+): Promise<void> {
+  const payload: LockersData = {
+    ...lockersData,
+    updatedAt: new Date().toISOString(),
+  };
+  if (!ctx.armariosFileId) {
+    const fileId = await createJsonFile(
+      accessToken,
+      LOCKERS_FILE_NAME,
+      ctx.rootFolderId,
+      payload
+    );
+    ctx.armariosFileId = fileId;
+    return;
+  }
+  await writeJsonFile(accessToken, ctx.armariosFileId, payload);
 }
 
 export async function loadSystemAuditLogs(

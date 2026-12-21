@@ -77,6 +77,8 @@ const PERMISSION_LABELS: Array<{ key: keyof UserPermissions; label: string }> = 
   { key: 'visualizarRegimento', label: 'Regimento' },
   { key: 'visualizarCarometro', label: 'Visualizar Carômetro' },
   { key: 'pode_reservar_espacos', label: 'Reservar Espaços' },
+  { key: 'visualizarArmarios', label: 'Armários (Visualizar)' },
+  { key: 'gerenciarArmarios', label: 'Gerenciar Armários (Blocos e Vínculos)' },
   { key: 'acessarAdministracao', label: 'Administração' },
 ];
 
@@ -129,6 +131,11 @@ const ACTION_TYPE_OPTIONS: Array<{
     value: 'TRANSFERENCIA_ESTUDANTE',
     label: 'Transferência de Estudante',
     badgeClass: 'bg-rose-50 text-rose-900 border-rose-200',
+  },
+  {
+    value: 'GESTAO_ARMARIOS',
+    label: 'Gestão de Armários',
+    badgeClass: 'bg-emerald-50 text-emerald-900 border-emerald-200',
   },
 ];
 

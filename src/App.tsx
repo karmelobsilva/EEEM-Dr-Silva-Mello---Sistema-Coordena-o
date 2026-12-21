@@ -11,6 +11,7 @@ import {
   DriveWorkspaceContext,
   FULL_ADMIN_PERMISSIONS,
   HistoricoAnoAnterior,
+  LockersData,
   Occurrence,
   PatrulhaEscolarRecord,
   SpaceReservation,
@@ -38,6 +39,7 @@ import {
   ensureTurmaFolder,
   getUserDisplayName,
   loadConvocacoes,
+  loadLockersData,
   loadSpaceReservations,
   loadSystemAuditLogs,
   loadYearShiftData,
@@ -45,6 +47,7 @@ import {
   saveAtrasosJson,
   saveAuditLogsJson,
   saveConvocacoes,
+  saveLockersData,
   saveOccurrencesJson,
   saveSpaceReservations,
   saveStudentsJson,
@@ -93,6 +96,7 @@ const ACTION_LABELS_MAP: Record<SystemAuditActionType, string> = {
   PERMISSOES_ANO_LETIVO: 'Permissões / Ano Letivo',
   ALERTA_ENCAMINHAMENTO: 'Alertas e Encaminhamentos',
   TRANSFERENCIA_ESTUDANTE: 'Transferência de Estudante',
+  GESTAO_ARMARIOS: 'Gestão de Armários',
 };
 
 export default function App() {
@@ -105,6 +109,11 @@ export default function App() {
   const [config, setConfig] = useState<SystemConfig | null>(null);
   const [reservations, setReservations] = useState<SpaceReservation[]>([]);
   const [convocacoes, setConvocacoes] = useState<ConvocacaoRecord[]>([]);
+  const [lockersData, setLockersData] = useState<LockersData>({
+    blocos: [],
+    armarios: [],
+    updatedAt: '',
+  });
   const [systemAuditLogs, setSystemAuditLogs] = useState<SystemAuditEntry[]>([]);
   const systemAuditLogsRef = useRef<SystemAuditEntry[]>([]);
   const [anoLetivo, setAnoLetivo] = useState<string>('2026');
@@ -116,6 +125,7 @@ export default function App() {
   const [shiftBundles, setShiftBundles] = useState<Record<string, ShiftDataBundle>>({});
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isLoadingAmbos, setIsLoadingAmbos] = useState<boolean>(false);
+  const lockersAutoLoadYearRef = useRef<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
@@ -203,16 +213,22 @@ export default function App() {
           : loadedConfig.years[loadedConfig.years.length - 1] || '2026';
         setAnoLetivo(preferredYear);
 
-        const [loadedReservations, loadedConvocacoes, loadedSystemAudit] =
-          await Promise.all([
-            loadSpaceReservations(authSession.accessToken, context),
-            loadConvocacoes(authSession.accessToken, context),
-            loadSystemAuditLogs(authSession.accessToken, context),
-          ]);
+        const [
+          loadedReservations,
+          loadedConvocacoes,
+          loadedSystemAudit,
+          loadedLockers,
+        ] = await Promise.all([
+          loadSpaceReservations(authSession.accessToken, context),
+          loadConvocacoes(authSession.accessToken, context),
+          loadSystemAuditLogs(authSession.accessToken, context),
+          loadLockersData(authSession.accessToken, context),
+        ]);
         setReservations(loadedReservations);
         setConvocacoes(loadedConvocacoes);
         setSystemAuditLogs(loadedSystemAudit);
         systemAuditLogsRef.current = loadedSystemAudit;
+        setLockersData(loadedLockers);
       } catch (err) {
         if (err instanceof DriveRootAccessError) {
           setWorkspaceError({
@@ -313,6 +329,7 @@ export default function App() {
     setWorkspaceError(null);
     setReservations([]);
     setConvocacoes([]);
+    setLockersData({ blocos: [], armarios: [], updatedAt: '' });
     setSystemAuditLogs([]);
     systemAuditLogsRef.current = [];
     setShiftBundles({});
@@ -446,17 +463,24 @@ export default function App() {
         session.displayName
       );
       setConfig(freshConfig);
-      const [, loadedReservations, loadedConvocacoes, loadedSystemAudit] =
-        await Promise.all([
-          loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, turno),
-          loadSpaceReservations(session.accessToken, driveCtx),
-          loadConvocacoes(session.accessToken, driveCtx),
-          loadSystemAuditLogs(session.accessToken, driveCtx),
-        ]);
+      const [
+        ,
+        loadedReservations,
+        loadedConvocacoes,
+        loadedSystemAudit,
+        loadedLockers,
+      ] = await Promise.all([
+        loadShiftIntoState(session.accessToken, driveCtx, anoLetivo, turno),
+        loadSpaceReservations(session.accessToken, driveCtx),
+        loadConvocacoes(session.accessToken, driveCtx),
+        loadSystemAuditLogs(session.accessToken, driveCtx),
+        loadLockersData(session.accessToken, driveCtx),
+      ]);
       setReservations(loadedReservations);
       setConvocacoes(loadedConvocacoes);
       setSystemAuditLogs(loadedSystemAudit);
       systemAuditLogsRef.current = loadedSystemAudit;
+      setLockersData(loadedLockers);
       showToast('success', 'Dados sincronizados com o Google Drive.');
     } catch (err) {
       handleApiError(err);
@@ -499,6 +523,28 @@ export default function App() {
     auditLogs: [],
     atrasos: [],
   };
+
+  const allStudents = useMemo(() => {
+    const map = new Map<string, Student>();
+    for (const s of matutinoBundle.students) map.set(s.student_id, s);
+    for (const s of integralBundle.students) map.set(s.student_id, s);
+    for (const s of currentBundle.students) map.set(s.student_id, s);
+    return Array.from(map.values());
+  }, [matutinoBundle.students, integralBundle.students, currentBundle.students]);
+
+  const lockersSummary = useMemo(() => {
+    let ocupados = 0;
+    let vazios = 0;
+    for (const a of lockersData.armarios) {
+      if (a.status === 'OCUPADO') ocupados++;
+      else if (a.status === 'VAZIO') vazios++;
+    }
+    return {
+      total: lockersData.armarios.length,
+      ocupados,
+      vazios,
+    };
+  }, [lockersData.armarios]);
 
   const overdueConvocacoesCount = useMemo(() => {
     const now = new Date();
@@ -2410,6 +2456,35 @@ export default function App() {
     }
   };
 
+  const handleSaveLockersData = async (
+    nextData: LockersData,
+    audit?: {
+      description: string;
+      studentName?: string;
+      turma?: string;
+      targetTurno?: Turno;
+    }
+  ) => {
+    if (!session || !driveCtx) return;
+    try {
+      await saveLockersData(session.accessToken, driveCtx, nextData);
+      setLockersData(nextData);
+      if (audit) {
+        void appendSystemAudit({
+          actionType: 'GESTAO_ARMARIOS',
+          description: audit.description,
+          studentName: audit.studentName,
+          turma: audit.turma,
+          targetTurno: audit.targetTurno,
+        });
+      }
+      showToast('success', 'Mapa de armários atualizado no Google Drive.');
+    } catch (err) {
+      handleApiError(err);
+      throw err;
+    }
+  };
+
   const handleSaveConvocacoes = async (nextConvocacoes: ConvocacaoRecord[]) => {
     if (!session || !driveCtx) return;
     const prevMap = new Map<string, ConvocacaoRecord>(
@@ -3057,12 +3132,31 @@ export default function App() {
   const canAccessRegimento = isAdmin || permissions.visualizarRegimento;
   const canAccessCalendario =
     isAdmin || permissions.visualizarCalendario || permissions.gerenciarCalendario;
+  const canAccessArmarios =
+    isAdmin || permissions.visualizarArmarios || permissions.gerenciarArmarios;
   const canAccessEstudantes =
     isAdmin ||
     permissions.acessarEstudantes ||
     permissions.visualizarAcompanhamentoSetorial ||
     permissions.gerenciarAcompanhamentoSetorial;
   const canAccessAdmin = isAdmin || permissions.acessarAdministracao;
+
+  useEffect(() => {
+    if (!hasSelectedShift || !isAuthorized || activeModule !== 'armarios') {
+      lockersAutoLoadYearRef.current = null;
+      return;
+    }
+    if (
+      lockersAutoLoadYearRef.current === anoLetivo ||
+      (shiftBundles[`${anoLetivo}_Matutino`] &&
+        shiftBundles[`${anoLetivo}_Integral`]) ||
+      isLoadingAmbos
+    ) {
+      return;
+    }
+    lockersAutoLoadYearRef.current = anoLetivo;
+    void handleLoadBothShifts();
+  }, [hasSelectedShift, isAuthorized, activeModule, anoLetivo, shiftBundles, isLoadingAmbos]);
 
   useEffect(() => {
     if (!hasSelectedShift || !isAuthorized) return;
@@ -3077,7 +3171,7 @@ export default function App() {
       regimento: canAccessRegimento,
       calendario: canAccessCalendario,
       espacos: true,
-      armarios: true,
+      armarios: canAccessArmarios,
       estudantes: canAccessEstudantes,
       admin: canAccessAdmin,
     };
@@ -3113,6 +3207,7 @@ export default function App() {
     canAccessCarometro,
     canAccessRegimento,
     canAccessCalendario,
+    canAccessArmarios,
     canAccessEstudantes,
     canAccessAdmin,
   ]);
@@ -3301,6 +3396,7 @@ export default function App() {
           alertThreshold={alertThreshold}
           userRole={userRole}
           permissions={permissions}
+          lockersSummary={lockersSummary}
           onSelectModule={setActiveModule}
         />
       )}
@@ -3445,11 +3541,18 @@ export default function App() {
         />
       )}
 
-      {activeModule === 'armarios' && (
+      {activeModule === 'armarios' && canAccessArmarios && (
         <LockersModule
           anoLetivo={anoLetivo}
           turno={turno}
-          students={currentBundle.students}
+          students={allStudents}
+          isLoadingStudents={isLoadingAmbos}
+          lockersData={lockersData}
+          userDisplayName={userDisplayName}
+          userRole={userRole}
+          permissions={permissions}
+          onSaveLockersData={handleSaveLockersData}
+          onOpenDossierById={handleOpenDossierById}
         />
       )}
 

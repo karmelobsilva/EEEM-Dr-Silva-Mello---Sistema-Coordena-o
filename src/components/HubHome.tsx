@@ -34,6 +34,11 @@ interface HubHomeProps {
   alertThreshold: number;
   userRole: UserRole;
   permissions: UserPermissions;
+  lockersSummary?: {
+    total: number;
+    ocupados: number;
+    vazios: number;
+  };
   onSelectModule: (mod: ActiveModule) => void;
 }
 
@@ -48,6 +53,7 @@ export const HubHome: React.FC<HubHomeProps> = ({
   alertThreshold,
   userRole,
   permissions,
+  lockersSummary,
   onSelectModule,
 }) => {
   const docsSincronizados = students.filter((s) => Boolean(s.google_doc_id)).length;
@@ -173,10 +179,16 @@ export const HubHome: React.FC<HubHomeProps> = ({
     {
       id: 'armarios',
       title: 'Armários',
-      subtitle: 'Módulo em preparação (Fase 2)',
-      metric: 'Em breve',
+      subtitle: 'Mapa visual de ocupação por setor',
+      metric:
+        lockersSummary && lockersSummary.total > 0
+          ? `${lockersSummary.ocupados}/${lockersSummary.total} ocupados`
+          : 'Sem blocos',
       icon: Archive,
-      visible: true,
+      visible:
+        isAdmin ||
+        permissions.visualizarArmarios ||
+        permissions.gerenciarArmarios,
       tone: 'slate',
     },
   ];

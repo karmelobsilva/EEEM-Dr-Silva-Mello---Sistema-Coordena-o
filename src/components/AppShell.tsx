@@ -54,7 +54,7 @@ const MODULE_LABELS: Record<ActiveModule, string> = {
   regimento: 'Regimento Escolar (SEDU-ES)',
   calendario: 'Calendário Escolar',
   espacos: 'Reserva de Espaços Alternativos',
-  armarios: 'Gestão de Armários (Fase 2)',
+  armarios: 'Gestão de Armários',
   estudantes: 'Estudantes',
   admin: 'Administração & Acessos',
 };
@@ -161,9 +161,12 @@ export const AppShell: React.FC<AppShellProps> = ({
     },
     {
       id: 'armarios',
-      label: 'Armários (Fase 2)',
+      label: 'Armários',
       icon: Archive,
-      visible: true,
+      visible:
+        isAdmin ||
+        permissions.visualizarArmarios ||
+        permissions.gerenciarArmarios,
     },
     {
       id: 'estudantes',
