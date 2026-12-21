@@ -31,6 +31,7 @@ interface AtrasosModuleProps {
   accessToken: string | null;
   students: Student[];
   atrasos: AtrasoRecord[];
+  atrasoThreshold?: number;
   userRole: UserRole;
   permissions: UserPermissions;
   onBatchRegisterAtrasos: (
@@ -56,12 +57,15 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
   accessToken,
   students,
   atrasos,
+  atrasoThreshold = 3,
   userRole,
   permissions,
   onBatchRegisterAtrasos,
   onDeleteAtraso,
   onOpenDossier,
 }) => {
+  const safeThreshold = Math.max(1, Math.floor(atrasoThreshold || 3));
+  const warnThreshold = Math.max(0, safeThreshold - 1);
   const canRegister = userRole === 'ADMIN' || permissions.registrarAtrasos;
   const canViewDossier =
     userRole === 'ADMIN' || permissions.visualizarFichaIndividual;
@@ -148,13 +152,13 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
     [students, selectedIds]
   );
 
-  const studentsReachingThirdDelay = useMemo(() => {
+  const studentsReachingThreshold = useMemo(() => {
     return selectedStudentsList.filter((st) => {
       const stDelays = delaysByStudent.get(st.student_id) || [];
       const pending = stDelays.filter((d) => !d.convertido_em_ocorrencia_id).length;
-      return pending >= 2;
+      return pending >= warnThreshold;
     });
-  }, [selectedStudentsList, delaysByStudent]);
+  }, [selectedStudentsList, delaysByStudent, warnThreshold]);
 
   const historyStudentDelays = useMemo(() => {
     if (!historyStudent) return [];
@@ -238,7 +242,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                 Registro Diário em Lote de Atrasos
               </h1>
               <p className="text-xs text-[#475569]">
-                1º Escolha a data · 2º Selecione os alunos atrasados · 3º Confirme em lote (3º atraso gera{' '}
+                1º Escolha a data · 2º Selecione os alunos atrasados · 3º Confirme em lote ({safeThreshold}º atraso gera{' '}
                 <strong>Art. 219, Inciso I</strong>)
               </p>
             </div>
@@ -418,11 +422,11 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
               <CheckSquare className="h-3.5 w-3.5 text-[#F08A1D]" />
               <span>{selectedIds.size} aluno(s) selecionado(s)</span>
             </span>
-            {studentsReachingThirdDelay.length > 0 && (
+            {studentsReachingThreshold.length > 0 && (
               <span className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-950">
                 <AlertTriangle className="h-3.5 w-3.5 text-[#F08A1D]" />
                 <span>
-                  {studentsReachingThirdDelay.length} atingirá(ão) o 3º atraso (Art. 219 I)
+                  {studentsReachingThreshold.length} atingirá(ão) o {safeThreshold}º atraso (Art. 219 I)
                 </span>
               </span>
             )}
@@ -517,7 +521,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                           ? 'cursor-not-allowed border-red-200 bg-red-50/50 opacity-85'
                           : isSelected
                           ? 'cursor-pointer border-[#1C2F57] bg-[#1C2F57]/5 shadow-md ring-2 ring-[#F08A1D]/50'
-                          : pendingCount >= 2
+                          : pendingCount >= warnThreshold && warnThreshold > 0
                           ? 'cursor-pointer border-amber-300 bg-amber-50/40 hover:border-[#F08A1D]'
                           : 'cursor-pointer border-[#E2E8F0] bg-[#F8FAFC]/60 hover:border-[#1C2F57] hover:bg-white'
                       }`}
@@ -547,12 +551,12 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                         {!isTransferred && pendingCount > 0 && (
                           <span
                             className={`absolute -right-2 -top-2 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold shadow-xs tabular-nums ${
-                              pendingCount >= 2
+                              pendingCount >= warnThreshold && warnThreshold > 0
                                 ? 'bg-[#DC2626] text-white'
                                 : 'bg-[#F08A1D] text-white'
                             }`}
                           >
-                            {pendingCount}/3
+                            {pendingCount}/{safeThreshold}
                           </span>
                         )}
                       </div>
@@ -693,7 +697,7 @@ export const AtrasosModule: React.FC<AtrasosModuleProps> = ({
                               (d) => !d.convertido_em_ocorrencia_id
                             ).length
                           }
-                          /3 atrasos pendentes
+                          /{safeThreshold} atrasos pendentes
                         </strong>
                       </>
                     )}

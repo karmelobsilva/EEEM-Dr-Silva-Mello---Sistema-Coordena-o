@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Edit3,
   FilterX,
   History,
@@ -167,6 +168,9 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
 
   const [thresholdInput, setThresholdInput] = useState<number>(
     config.alertThreshold
+  );
+  const [atrasoThresholdInput, setAtrasoThresholdInput] = useState<number>(
+    config.atrasoThreshold ?? 3
   );
   const [newYearInput, setNewYearInput] = useState<string>(
     String(Number(config.years[config.years.length - 1] || 2026) + 1)
@@ -969,39 +973,88 @@ export const AdminPanelModule: React.FC<AdminPanelModuleProps> = ({
         </section>
 
         <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 lg:col-span-5">
-          <div className="flex items-center gap-2.5">
-            <UserCog className="h-5 w-5 text-[#F08A1D]" />
-            <div>
-              <h2 className="font-display text-base font-bold text-[#1C2F57]">
-                Limiar de Alerta de Reincidência
-              </h2>
-              <p className="text-xs text-[#475569]">
-                Quantidade de ocorrências ativas que dispara o alerta disciplinar.
-              </p>
-            </div>
-          </div>
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            {/* Limiar de Alerta de Reincidência (Ocorrências Leves) */}
+            <div className="flex flex-col justify-between rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+              <div className="flex items-start gap-2.5">
+                <UserCog className="mt-0.5 h-5 w-5 text-[#F08A1D] shrink-0" />
+                <div>
+                  <h2 className="font-display text-sm font-bold text-[#1C2F57]">
+                    Limiar de Alerta de Reincidência
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-[#475569]">
+                    Qtd. de ocorrências leves que dispara o alerta cíclico.
+                  </p>
+                </div>
+              </div>
 
-          <div className="mt-4 flex items-center gap-3">
-            <input
-              type="number"
-              min={2}
-              max={30}
-              value={thresholdInput}
-              onChange={(e) => setThresholdInput(Number(e.target.value) || 6)}
-              className="w-24 rounded-lg border border-[#E2E8F0] px-3 py-2 font-mono text-sm font-bold text-[#0F172A] tabular-nums"
-            />
-            <button
-              type="button"
-              onClick={() =>
-                setPendingConfigSave({
-                  next: { ...config, alertThreshold: thresholdInput },
-                  summary: `Alterar limiar de alerta de reincidência para ${thresholdInput} ocorrências`,
-                })
-              }
-              className="rounded-lg bg-[#1C2F57] px-4 py-2 text-xs font-semibold text-white hover:bg-[#142240]"
-            >
-              Atualizar Limiar
-            </button>
+              <div className="mt-4 flex items-center gap-2.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={thresholdInput}
+                  onChange={(e) =>
+                    setThresholdInput(Math.max(1, Number(e.target.value) || 1))
+                  }
+                  className="w-20 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 font-mono text-sm font-bold text-[#0F172A] tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPendingConfigSave({
+                      next: { ...config, alertThreshold: thresholdInput },
+                      summary: `Alterar limiar de alerta de reincidência (leves) para ${thresholdInput} ocorrência(s)`,
+                    })
+                  }
+                  className="rounded-lg bg-[#1C2F57] px-3 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap"
+                >
+                  Salvar
+                </button>
+              </div>
+            </div>
+
+            {/* Limiar de Atrasos para Ocorrência Leve */}
+            <div className="flex flex-col justify-between rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+              <div className="flex items-start gap-2.5">
+                <Clock className="mt-0.5 h-5 w-5 text-[#F08A1D] shrink-0" />
+                <div>
+                  <h2 className="font-display text-sm font-bold text-[#1C2F57]">
+                    Limiar de Atrasos para Ocorrência Leve
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-[#475569]">
+                    A cada X atrasos, gera Art. 219 (Inciso I) automático.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-4 flex items-center gap-2.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={atrasoThresholdInput}
+                  onChange={(e) =>
+                    setAtrasoThresholdInput(
+                      Math.max(1, Math.min(30, Number(e.target.value) || 1))
+                    )
+                  }
+                  className="w-20 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 font-mono text-sm font-bold text-[#0F172A] tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPendingConfigSave({
+                      next: { ...config, atrasoThreshold: atrasoThresholdInput },
+                      summary: `Alterar limiar de atrasos para ocorrência leve para ${atrasoThresholdInput} atraso(s)`,
+                    })
+                  }
+                  className="rounded-lg bg-[#1C2F57] px-3 py-2 text-xs font-semibold text-white hover:bg-[#142240] whitespace-nowrap"
+                >
+                  Salvar
+                </button>
+              </div>
+            </div>
           </div>
         </section>
       </div>

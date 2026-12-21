@@ -159,13 +159,19 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
         return {
           student: s,
           activeCount,
+          leveEffective: metrics.leveEffective,
+          triggeredByLeves: metrics.triggeredByLeves,
+          triggeredBySevere: metrics.triggeredBySevere,
+          pendingGraveCount: metrics.pendingGraveCount,
+          pendingInfracionalCount: metrics.pendingInfracionalCount,
+          hasActiveAlert: metrics.hasActiveAlert,
           totalCount: metrics.totalOccurrences,
           completedCycles: metrics.completedCycles,
           byType,
           priority,
         };
       })
-      .filter((item) => item.activeCount >= alertThreshold)
+      .filter((item) => item.hasActiveAlert)
       .filter((item) =>
         !q
           ? true
@@ -175,6 +181,7 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
       .sort(
         (a, b) =>
           a.priority.priorityRank - b.priority.priorityRank ||
+          Number(b.triggeredBySevere) - Number(a.triggeredBySevere) ||
           b.activeCount - a.activeCount ||
           b.totalCount - a.totalCount
       );
@@ -216,8 +223,9 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
                 Central de Alertas Disciplinares ({alertedStudents.length} ativos)
               </h1>
               <p className="text-xs text-[#475569]">
-                Limiar cíclico de <strong>{alertThreshold} ocorrências</strong> no turno{' '}
-                {turno} ({anoLetivo}). Após conclusão, o alerta só reaparece ao atingir novo ciclo completo.
+                Leves: alerta cíclico a cada <strong>{alertThreshold} registro(s)</strong> ·{' '}
+                Graves e Atos Infracionais: <strong>alerta imediato</strong> · Relatos não
+                contabilizam ({turno} · {anoLetivo}).
               </p>
             </div>
           </div>
@@ -264,14 +272,25 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
               Nenhum estudante com alerta ativo no turno {turno}
             </p>
             <p className="mt-1 text-xs text-[#475569]">
-              Todos os estudantes estão abaixo do limiar cíclico de {alertThreshold} registros
-              ou já tiveram seus alertas concluídos.
+              Nenhum estudante atingiu o limiar de {alertThreshold} ocorrências leves nem
+              possui ocorrências graves/infracionais pendentes.
             </p>
           </div>
         ) : (
           <div className="space-y-3">
             {alertedStudents.map(
-              ({ student, activeCount, totalCount, completedCycles, byType, priority }) => {
+              ({
+                student,
+                leveEffective,
+                triggeredByLeves,
+                triggeredBySevere,
+                pendingGraveCount,
+                pendingInfracionalCount,
+                totalCount,
+                completedCycles,
+                byType,
+                priority,
+              }) => {
                 const style = PRIORITY_CARD_STYLES[priority.level];
                 const conv = priority.activeConvocacao;
 
@@ -294,16 +313,28 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
                           <h3 className="font-display text-sm font-bold text-[#0F172A]">
                             {student.nome_completo}
                           </h3>
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold tabular-nums ${style.badge}`}
-                          >
-                            {priority.level === 'BLUE' ? (
-                              <Clock className="h-3 w-3 text-amber-300" />
-                            ) : (
-                              <AlertTriangle className="h-3 w-3" />
-                            )}
-                            {activeCount} no ciclo (limiar {alertThreshold})
-                          </span>
+                          {triggeredByLeves && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold tabular-nums ${style.badge}`}
+                            >
+                              {priority.level === 'BLUE' ? (
+                                <Clock className="h-3 w-3 text-amber-300" />
+                              ) : (
+                                <AlertTriangle className="h-3 w-3" />
+                              )}
+                              Ciclo Leves: {leveEffective}/{alertThreshold}
+                            </span>
+                          )}
+                          {triggeredBySevere && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#DC2626] px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                              <ShieldAlert className="h-3 w-3" />
+                              {pendingInfracionalCount > 0 && pendingGraveCount > 0
+                                ? `Imediato: ${pendingGraveCount} Grave(s) · ${pendingInfracionalCount} Infracional(is)`
+                                : pendingInfracionalCount > 0
+                                ? `Imediato: ${pendingInfracionalCount} Ato(s) Infracional(is)`
+                                : `Imediato: ${pendingGraveCount} Grave(s)`}
+                            </span>
+                          )}
                           <span
                             className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
                               priority.level === 'BLUE'
@@ -559,7 +590,7 @@ export const AlertsCenterModule: React.FC<AlertsCenterModuleProps> = ({
                       Concluir alerta e encerrar ciclo atual do estudante
                     </strong>
                     <span className="block text-[11px] text-[#475569]">
-                      O histórico de ocorrências é preservado e um novo alerta só aparecerá após novo ciclo completo de {alertThreshold} ocorrências.
+                      O histórico é preservado. Novos alertas serão disparados ao fechar novo ciclo de {alertThreshold} leves ou a cada ocorrência grave/infracional.
                     </span>
                   </span>
                 </label>

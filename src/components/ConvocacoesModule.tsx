@@ -27,7 +27,12 @@ import {
   UserPermissions,
   UserRole,
 } from '../types/school';
-import { formatDateBr, formatDateTimeBr, generateUuid } from '../lib/normalizers';
+import {
+  formatDateBr,
+  formatDateTimeBr,
+  generateUuid,
+  isStudentAdult,
+} from '../lib/normalizers';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
 interface ConvocacoesModuleProps {
@@ -45,6 +50,10 @@ interface ConvocacoesModuleProps {
   onForwardToConselhoTutelar?: (
     record: ConvocacaoRecord,
     observacao?: string
+  ) => Promise<void>;
+  onToggleConvocacaoAssinaturaMaiorIdade?: (
+    record: ConvocacaoRecord,
+    value: boolean
   ) => Promise<void>;
   onOpenDossierById: (studentId: string) => void;
 }
@@ -163,6 +172,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   onSaveConvocacoes,
   onConcludeConvocacao,
   onForwardToConselhoTutelar,
+  onToggleConvocacaoAssinaturaMaiorIdade,
   onOpenDossierById,
 }) => {
   const canManage = userRole === 'ADMIN' || permissions.gerenciarConvocacoes;
@@ -220,6 +230,7 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
     | 'ATIVAS'
     | 'AGENDADA'
     | 'PENDENTE'
+    | 'NAO_COMPARECEU'
     | 'SEM_RETORNO'
     | 'CONCLUIDA'
     | 'ENCAMINHADA_CONSELHO_TUTELAR'
@@ -227,12 +238,22 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
   >('ATIVAS');
   const [setorFilter, setSetorFilter] = useState<'TODOS' | ConvocacaoSetor>('TODOS');
   const [listTurnoFilter, setListTurnoFilter] = useState<'TODOS' | AgendaTurno>('TODOS');
+  const [listFilterTurma, setListFilterTurma] = useState<string>('TODAS');
+  const [listDateFrom, setListDateFrom] = useState<string>('');
+  const [listDateTo, setListDateTo] = useState<string>('');
   const [listSearch, setListSearch] = useState('');
+  const [togglingAdultId, setTogglingAdultId] = useState<string | null>(null);
 
   // Histórico expandido, Conselho Tutelar & exclusão
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
   const [pendingConselhoRecord, setPendingConselhoRecord] = useState<ConvocacaoRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ConvocacaoRecord | null>(null);
+
+  const studentById = useMemo(() => {
+    const map = new Map<string, Student>();
+    for (const st of students) map.set(st.student_id, st);
+    return map;
+  }, [students]);
 
   const turmas = useMemo(() => {
     const s = new Set(students.map((st) => st.turma));
@@ -525,11 +546,29 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
         if (statusFilter === 'ATIVAS') {
           return c.status !== 'CONCLUIDA' && c.status !== 'ENCAMINHADA_CONSELHO_TUTELAR';
         }
+        if (statusFilter === 'NAO_COMPARECEU') {
+          return (
+            c.status === 'NAO_COMPARECEU' ||
+            (c.historicoTentativas || []).some((h) => h.desfecho === 'NAO_COMPARECEU')
+          );
+        }
         if (statusFilter === 'TODAS') return true;
         return c.status === statusFilter;
       })
       .filter((c) => (setorFilter === 'TODOS' ? true : c.setor === setorFilter))
       .filter((c) => (listTurnoFilter === 'TODOS' ? true : c.turnoAgenda === listTurnoFilter))
+      .filter((c) => (listFilterTurma === 'TODAS' ? true : c.turma === listFilterTurma))
+      .filter((c) => {
+        if (!listDateFrom && !listDateTo) return true;
+        const dates = [
+          c.dataConvocacao?.slice(0, 10),
+          c.dataAtendimento?.slice(0, 10),
+          c.concluidoAt?.slice(0, 10),
+        ].filter(Boolean) as string[];
+        return dates.some(
+          (d) => (!listDateFrom || d >= listDateFrom) && (!listDateTo || d <= listDateTo)
+        );
+      })
       .filter((c) => (selectedDay ? c.dataAtendimento === selectedDay : true))
       .filter((c) =>
         !q
@@ -557,6 +596,9 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
     statusFilter,
     setorFilter,
     listTurnoFilter,
+    listFilterTurma,
+    listDateFrom,
+    listDateTo,
     selectedDay,
     listSearch,
     todayIso,
@@ -1360,9 +1402,10 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
               [
                 { id: 'ATIVAS', label: 'Em Aberto' },
                 { id: 'AGENDADA', label: 'Agendadas' },
-                { id: 'PENDENTE', label: 'Sem Horário' },
+                { id: 'PENDENTE', label: 'Pendente' },
+                { id: 'NAO_COMPARECEU', label: 'Não Compareceu' },
                 { id: 'SEM_RETORNO', label: 'Sem Retorno' },
-                { id: 'CONCLUIDA', label: 'Concluídas' },
+                { id: 'CONCLUIDA', label: 'Concluído' },
                 { id: 'ENCAMINHADA_CONSELHO_TUTELAR', label: 'Conselho Tutelar' },
                 { id: 'TODAS', label: 'Todas' },
               ] as const
@@ -1383,43 +1426,117 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            value={setorFilter}
-            onChange={(e) => setSetorFilter(e.target.value as 'TODOS' | ConvocacaoSetor)}
-            className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
-          >
-            <option value="TODOS">Todos os setores</option>
-            {SETORES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={listTurnoFilter}
-            onChange={(e) => setListTurnoFilter(e.target.value as 'TODOS' | AgendaTurno)}
-            className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
-          >
-            <option value="TODOS">Todos os turnos da agenda</option>
-            {TURNOS_AGENDA.map((t) => (
-              <option key={t} value={t}>
-                Turno {t}
-              </option>
-            ))}
-          </select>
-
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
+        <div className="flex flex-wrap items-end gap-2.5">
+          <div>
+            <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+              Data Inicial
+            </label>
             <input
-              type="text"
-              value={listSearch}
-              onChange={(e) => setListSearch(e.target.value)}
-              placeholder="Buscar estudante, turma ou responsável..."
-              className="w-full rounded-lg border border-[#E2E8F0] pl-8 pr-3 py-1.5 text-xs"
+              type="date"
+              value={listDateFrom}
+              onChange={(e) => setListDateFrom(e.target.value)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs"
             />
           </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+              Data Final
+            </label>
+            <input
+              type="date"
+              value={listDateTo}
+              onChange={(e) => setListDateTo(e.target.value)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+              Turma
+            </label>
+            <select
+              value={listFilterTurma}
+              onChange={(e) => setListFilterTurma(e.target.value)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="TODAS">Todas as turmas</option>
+              {turmas.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+              Setor
+            </label>
+            <select
+              value={setorFilter}
+              onChange={(e) => setSetorFilter(e.target.value as 'TODOS' | ConvocacaoSetor)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="TODOS">Todos os setores</option>
+              {SETORES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+              Turno Agenda
+            </label>
+            <select
+              value={listTurnoFilter}
+              onChange={(e) => setListTurnoFilter(e.target.value as 'TODOS' | AgendaTurno)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="TODOS">Todos os turnos</option>
+              {TURNOS_AGENDA.map((t) => (
+                <option key={t} value={t}>
+                  Turno {t}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="relative flex-1 min-w-[200px]">
+            <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+              Nome do Estudante / Responsável
+            </label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={listSearch}
+                onChange={(e) => setListSearch(e.target.value)}
+                placeholder="Buscar estudante ou responsável..."
+                className="w-full rounded-lg border border-[#E2E8F0] pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+
+          {(listDateFrom || listDateTo || listFilterTurma !== 'TODAS' || setorFilter !== 'TODOS' || listTurnoFilter !== 'TODOS' || listSearch) && (
+            <button
+              type="button"
+              onClick={() => {
+                setListDateFrom('');
+                setListDateTo('');
+                setListFilterTurma('TODAS');
+                setSetorFilter('TODOS');
+                setListTurnoFilter('TODOS');
+                setListSearch('');
+              }}
+              className="rounded-lg border border-[#E2E8F0] bg-slate-50 px-3 py-1.5 text-xs font-semibold text-[#475569] hover:text-[#0F172A]"
+            >
+              Limpar filtros
+            </button>
+          )}
         </div>
 
         {filteredConvocacoes.length === 0 ? (
@@ -1686,6 +1803,45 @@ export const ConvocacoesModule: React.FC<ConvocacoesModuleProps> = ({
                         Cancelar
                       </button>
                     </div>
+                  )}
+
+                  {/* Regra condicional 18+: Assinatura pelo próprio estudante maior de idade */}
+                  {isStudentAdult(studentById.get(c.student_id)?.data_nascimento) && (
+                    <label className="mt-3 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs text-[#0F172A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canManage || togglingAdultId === c.id}
+                        checked={Boolean(c.assinado_proprio_estudante)}
+                        onChange={async (e) => {
+                          const nextVal = e.target.checked;
+                          setTogglingAdultId(c.id);
+                          try {
+                            if (onToggleConvocacaoAssinaturaMaiorIdade) {
+                              await onToggleConvocacaoAssinaturaMaiorIdade(c, nextVal);
+                            } else {
+                              const nextList = convocacoes.map((item) =>
+                                item.id === c.id
+                                  ? {
+                                      ...item,
+                                      assinado_proprio_estudante: nextVal || undefined,
+                                      updated_at: new Date().toISOString(),
+                                    }
+                                  : item
+                              );
+                              await onSaveConvocacoes(nextList);
+                            }
+                          } finally {
+                            setTogglingAdultId(null);
+                          }
+                        }}
+                        className="mt-0.5 h-3.5 w-3.5 accent-[#1C2F57] shrink-0"
+                      />
+                      <span>
+                        <strong className="text-[#1C2F57]">
+                          O próprio estudante (maior de 18 anos) assinou os termos devido ao não comparecimento do responsável
+                        </strong>
+                      </span>
+                    </label>
                   )}
 
                   {/* Histórico de tentativas anteriores (Reconvocações) */}

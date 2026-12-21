@@ -10,10 +10,34 @@ export interface AlertPriorityInfo {
 }
 
 export interface CyclicAlertMetrics {
+  /** Total de ocorrências disciplinares não-relato (LEVE + GRAVE + INFRACIONAL) */
   totalOccurrences: number;
+  /** Ocorrências leves cobertas por alertas já concluídos */
   coveredOccurrences: number;
+  /** Quantidade efetiva no ciclo atual (leves pendentes + graves/infracionais imediatas pendentes) */
   effectiveCount: number;
+  /** Quantidade de alertas já concluídos/resolvidos */
   completedCycles: number;
+  /** Total acumulado de ocorrências LEVES */
+  leveTotal: number;
+  /** Ocorrências LEVES pendentes dentro do ciclo atual */
+  leveEffective: number;
+  /** Total acumulado de ocorrências GRAVES */
+  graveTotal: number;
+  /** Total acumulado de atos INFRACIONAIS */
+  infracionalTotal: number;
+  /** IDs de ocorrências GRAVES/INFRACIONAIS ainda não atendidas/cobertas por alerta resolvido */
+  pendingGraveInfracionalIds: string[];
+  /** Quantidade de ocorrências GRAVES pendentes de alerta imediato */
+  pendingGraveCount: number;
+  /** Quantidade de atos INFRACIONAIS pendentes de alerta imediato */
+  pendingInfracionalCount: number;
+  /** Indica se o estudante atingiu regra de disparo (ciclo de LEVES ou GRAVE/INFRACIONAL imediato) */
+  hasActiveAlert: boolean;
+  /** Indica se o alerta foi acionado por ciclo de ocorrências LEVES */
+  triggeredByLeves: boolean;
+  /** Indica se o alerta foi acionado imediatamente por GRAVE ou INFRACIONAL */
+  triggeredBySevere: boolean;
 }
 
 function stripAccentsLower(text: string): string {
@@ -24,8 +48,10 @@ function stripAccentsLower(text: string): string {
 }
 
 /**
- * Calcula a contagem efetiva de ocorrências dentro do ciclo atual do alerta.
- * Ex.: limiar 2 -> alerta na 2ª ocorrência; após concluído -> novo alerta na 4ª, 6ª, etc.
+ * Calcula as métricas de alerta do estudante conforme as regras institucionais:
+ * - RELATO: nunca contabiliza para alertas (ignorado completamente).
+ * - LEVE: dispara alerta cíclico ao atingir `alertThreshold` (ex.: limiar 2 -> 2ª, 4ª, 6ª leve).
+ * - GRAVE e INFRACIONAL: disparam alerta imediato para cada registro, independente do limiar.
  */
 export function getCyclicAlertMetrics(
   studentId: string,
@@ -34,47 +60,109 @@ export function getCyclicAlertMetrics(
   alertThreshold: number
 ): CyclicAlertMetrics {
   const safeThreshold = Math.max(1, Math.floor(alertThreshold || 1));
-  const studentOccs = occurrences.filter((o) => o.student_id === studentId);
-  const totalOccurrences = studentOccs.length;
+
+  // Exclui estritamente RELATO de qualquer contabilização de alerta
+  const disciplinaryOccs = occurrences.filter(
+    (o) => o.student_id === studentId && o.classificacao !== 'RELATO'
+  );
+  const leveOccs = disciplinaryOccs.filter((o) => o.classificacao === 'LEVE');
+  const graveOccs = disciplinaryOccs.filter((o) => o.classificacao === 'GRAVE');
+  const infracionalOccs = disciplinaryOccs.filter(
+    (o) => o.classificacao === 'INFRACIONAL'
+  );
+
+  const leveTotal = leveOccs.length;
+  const graveTotal = graveOccs.length;
+  const infracionalTotal = infracionalOccs.length;
+  const totalOccurrences = disciplinaryOccs.length;
 
   const resolvedLogs = auditLogs
     .filter((l) => l.student_id === studentId && l.resolvido !== false)
     .slice()
     .sort((a, b) => a.reset_at.localeCompare(b.reset_at));
 
+  // Cobertura cíclica de ocorrências LEVES
   let coveredOccurrences = 0;
+  const coveredSevereIds = new Set<string>();
+  let latestLegacyResetAt = '';
+
   for (const log of resolvedLogs) {
     if (typeof log.ciclo_coberto_ate === 'number' && log.ciclo_coberto_ate >= 0) {
       coveredOccurrences = Math.max(coveredOccurrences, log.ciclo_coberto_ate);
     } else {
-      const countAtReset = studentOccs.filter((o) => o.created_at <= log.reset_at).length;
-      const cycleMultiple = Math.floor(countAtReset / safeThreshold) * safeThreshold;
+      const levesAtReset = leveOccs.filter((o) => o.created_at <= log.reset_at).length;
+      const cycleMultiple = Math.floor(levesAtReset / safeThreshold) * safeThreshold;
       const inferred =
-        cycleMultiple > 0 ? cycleMultiple : Math.min(totalOccurrences, countAtReset);
+        cycleMultiple > 0 ? cycleMultiple : Math.min(leveTotal, levesAtReset);
       coveredOccurrences = Math.max(coveredOccurrences, inferred);
+    }
+
+    if (Array.isArray(log.coberto_grave_infracional_ids)) {
+      for (const id of log.coberto_grave_infracional_ids) {
+        if (id) coveredSevereIds.add(id);
+      }
+    } else if (log.reset_at > latestLegacyResetAt) {
+      latestLegacyResetAt = log.reset_at;
     }
   }
 
-  const effectiveCount = Math.max(0, totalOccurrences - coveredOccurrences);
+  // Garante que registros legados não silenciarão graves/infracionais futuros
+  const severeOccs = disciplinaryOccs.filter(
+    (o) => o.classificacao === 'GRAVE' || o.classificacao === 'INFRACIONAL'
+  );
+  const pendingSevere = severeOccs.filter((o) => {
+    if (coveredSevereIds.has(o.occurrence_id)) return false;
+    if (latestLegacyResetAt && o.created_at <= latestLegacyResetAt) return false;
+    return true;
+  });
+
+  const pendingGraveInfracionalIds = pendingSevere.map((o) => o.occurrence_id);
+  const pendingGraveCount = pendingSevere.filter(
+    (o) => o.classificacao === 'GRAVE'
+  ).length;
+  const pendingInfracionalCount = pendingSevere.filter(
+    (o) => o.classificacao === 'INFRACIONAL'
+  ).length;
+
+  const leveEffective = Math.max(0, leveTotal - coveredOccurrences);
+  const triggeredByLeves = leveEffective >= safeThreshold;
+  const triggeredBySevere = pendingSevere.length > 0;
+  const hasActiveAlert = triggeredByLeves || triggeredBySevere;
+
+  // effectiveCount mantém retrocompatibilidade numérica destacando pendentes reais
+  const effectiveCount = leveEffective + pendingSevere.length;
+
   return {
     totalOccurrences,
     coveredOccurrences,
     effectiveCount,
     completedCycles: resolvedLogs.length,
+    leveTotal,
+    leveEffective,
+    graveTotal,
+    infracionalTotal,
+    pendingGraveInfracionalIds,
+    pendingGraveCount,
+    pendingInfracionalCount,
+    hasActiveAlert,
+    triggeredByLeves,
+    triggeredBySevere,
   };
 }
 
 /**
- * Calcula o novo marco `ciclo_coberto_ate` ao concluir/encerrar um alerta.
+ * Calcula o novo marco `ciclo_coberto_ate` para ocorrências LEVES ao concluir/encerrar um alerta.
+ * Se ainda não fechou um múltiplo exato de leves (ex.: alerta disparado só por Grave/Infracional),
+ * preserva o `previousCovered` para não apagar leves acumuladas do ciclo em aberto.
  */
 export function computeNextCoveredCycleCount(
-  totalOccurrences: number,
+  leveTotal: number,
   previousCovered: number,
   alertThreshold: number
 ): number {
   const safeThreshold = Math.max(1, Math.floor(alertThreshold || 1));
-  const fullCycles = Math.floor(totalOccurrences / safeThreshold) * safeThreshold;
-  return Math.max(previousCovered, fullCycles > 0 ? fullCycles : totalOccurrences);
+  const fullCycles = Math.floor(leveTotal / safeThreshold) * safeThreshold;
+  return Math.max(previousCovered, fullCycles);
 }
 
 /**

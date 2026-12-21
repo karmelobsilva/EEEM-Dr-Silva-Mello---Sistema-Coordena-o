@@ -529,8 +529,9 @@ export default function App() {
   }, [convocacoes, turno, anoLetivo]);
 
   const alertThreshold = config?.alertThreshold ?? 6;
+  const atrasoThreshold = Math.max(1, Math.floor(config?.atrasoThreshold ?? 3));
 
-  // Contagem efetiva cíclica de ocorrências (ex.: limiar 2 -> 2ª, concluído -> próximo alerta na 4ª, 6ª...)
+  // Contagem efetiva cíclica de ocorrências (ex.: limiar 2 -> 2ª leve; graves/infracionais imediatas; relatos excluídos)
   const getEffectiveAlertCount = useCallback(
     (studentId: string): number => {
       return getCyclicAlertMetrics(
@@ -547,9 +548,14 @@ export default function App() {
     return currentBundle.students.filter(
       (s) =>
         s.status !== 'Transferido' &&
-        getEffectiveAlertCount(s.student_id) >= alertThreshold
+        getCyclicAlertMetrics(
+          s.student_id,
+          currentBundle.occurrences,
+          currentBundle.auditLogs,
+          alertThreshold
+        ).hasActiveAlert
     ).length;
-  }, [currentBundle.students, getEffectiveAlertCount, alertThreshold]);
+  }, [currentBundle.students, currentBundle.occurrences, currentBundle.auditLogs, alertThreshold]);
 
   // ============================================================================
   // MUTATIONS (GOOGLE DRIVE + GOOGLE DOCS)
@@ -806,10 +812,11 @@ export default function App() {
         justificativa,
         resolvido: true,
         ciclo_coberto_ate: computeNextCoveredCycleCount(
-          metrics.totalOccurrences,
+          metrics.leveTotal,
           metrics.coveredOccurrences,
           alertThreshold
         ),
+        coberto_grave_infracional_ids: metrics.pendingGraveInfracionalIds,
         reset_at: new Date().toISOString(),
       };
 
@@ -898,10 +905,13 @@ export default function App() {
         resolvido: marcarResolvido,
         ciclo_coberto_ate: marcarResolvido
           ? computeNextCoveredCycleCount(
-              metrics.totalOccurrences,
+              metrics.leveTotal,
               metrics.coveredOccurrences,
               alertThreshold
             )
+          : undefined,
+        coberto_grave_infracional_ids: marcarResolvido
+          ? metrics.pendingGraveInfracionalIds
           : undefined,
         reset_at: now,
       };
@@ -1021,10 +1031,11 @@ export default function App() {
         data_atendimento: params.dataAtendimento,
         resolvido: true,
         ciclo_coberto_ate: computeNextCoveredCycleCount(
-          metrics.totalOccurrences,
+          metrics.leveTotal,
           metrics.coveredOccurrences,
           alertThreshold
         ),
+        coberto_grave_infracional_ids: metrics.pendingGraveInfracionalIds,
         reset_at: now,
       };
 
@@ -1133,7 +1144,7 @@ export default function App() {
         bundle.auditLogs,
         alertThreshold
       );
-      if (metrics.effectiveCount < alertThreshold) return;
+      if (!metrics.hasActiveAlert) return;
 
       const now = new Date().toISOString();
       const logEntry: AlertResetLog = {
@@ -1150,10 +1161,11 @@ export default function App() {
         data_atendimento: record.dataAtendimento || now.slice(0, 10),
         resolvido: true,
         ciclo_coberto_ate: computeNextCoveredCycleCount(
-          metrics.totalOccurrences,
+          metrics.leveTotal,
           metrics.coveredOccurrences,
           alertThreshold
         ),
+        coberto_grave_infracional_ids: metrics.pendingGraveInfracionalIds,
         convocacao_id: record.id,
         reset_at: now,
       };
@@ -1399,10 +1411,11 @@ export default function App() {
         data_atendimento: now.slice(0, 10),
         resolvido: true,
         ciclo_coberto_ate: computeNextCoveredCycleCount(
-          metrics.totalOccurrences,
+          metrics.leveTotal,
           metrics.coveredOccurrences,
           alertThreshold
         ),
+        coberto_grave_infracional_ids: metrics.pendingGraveInfracionalIds,
         convocacao_id: record.id,
         reset_at: now,
       };
@@ -1871,10 +1884,11 @@ export default function App() {
           data_atendimento: transferDate,
           resolvido: true,
           ciclo_coberto_ate: computeNextCoveredCycleCount(
-            metrics.totalOccurrences,
+            metrics.leveTotal,
             metrics.coveredOccurrences,
             alertThreshold
           ),
+          coberto_grave_infracional_ids: metrics.pendingGraveInfracionalIds,
           reset_at: now,
         };
         nextAuditLogs = [...shiftData.auditLogs, autoClosedAlertLog];
@@ -2766,7 +2780,7 @@ export default function App() {
         throw err;
       }
 
-      // ETAPA 2: Avaliar cada estudante selecionado e gerar ocorrência Art. 219, Inciso I para quem atingir múltiplos de 3
+      // ETAPA 2: Avaliar cada estudante selecionado e gerar ocorrência Art. 219, Inciso I para quem atingir múltiplos de `atrasoThreshold`
       let workingAtrasos = savedAtrasos;
       const newOccurrences: Occurrence[] = [];
       const studentsNeedingDocSync = new Map<string, Student>();
@@ -2778,10 +2792,10 @@ export default function App() {
           )
           .sort((a, b) => a.data.localeCompare(b.data));
 
-        while (unconverted.length >= 3) {
-          const threeDelays = unconverted.slice(0, 3);
-          const convertedIds = new Set(threeDelays.map((d) => d.atraso_id));
-          const formattedDates = threeDelays.map((d) => formatDateBr(d.data)).join(', ');
+        while (unconverted.length >= atrasoThreshold) {
+          const batchDelays = unconverted.slice(0, atrasoThreshold);
+          const convertedIds = new Set(batchDelays.map((d) => d.atraso_id));
+          const formattedDates = batchDelays.map((d) => formatDateBr(d.data)).join(', ');
           const newOccurrenceId = generateUuid();
 
           const autoOcc: Occurrence = {
@@ -2795,7 +2809,7 @@ export default function App() {
             artigo: 'Art. 219',
             inciso: 'I',
             texto_regimento: 'chegar atrasado às aulas;',
-            relato: `Acúmulo de 3 atrasos registrados nas datas: ${formattedDates}.`,
+            relato: `Acúmulo de ${atrasoThreshold} atrasos registrados nas datas: ${formattedDates}.`,
             medida_aplicada:
               'Advertência verbal e registro em instrumento próprio da unidade escolar (Art. 221, I e II).',
             responsavel_registro: userDisplayName,
@@ -2809,7 +2823,7 @@ export default function App() {
               ? { ...a, convertido_em_ocorrencia_id: newOccurrenceId }
               : a
           );
-          unconverted = unconverted.slice(3);
+          unconverted = unconverted.slice(atrasoThreshold);
           studentsNeedingDocSync.set(student.student_id, student);
           if (!autoOccurrenceStudents.includes(student.nome_completo)) {
             autoOccurrenceStudents.push(student.nome_completo);
@@ -2907,7 +2921,7 @@ export default function App() {
         .map((s) => s.nome_completo)
         .join(', ')}${eligibleStudents.length > 6 ? '...' : ''}.${
         autoOccurrenceStudents.length > 0
-          ? ` Ocorrência Art. 219 (3 atrasos) gerada para: ${autoOccurrenceStudents.join(', ')}.`
+          ? ` Ocorrência Art. 219 (${atrasoThreshold} atrasos) gerada para: ${autoOccurrenceStudents.join(', ')}.`
           : ''
       }`,
       studentName: eligibleStudents.length === 1 ? eligibleStudents[0].nome_completo : undefined,
@@ -3325,6 +3339,7 @@ export default function App() {
           onSaveConvocacoes={handleSaveConvocacoes}
           onConcludeConvocacao={handleConcludeConvocacao}
           onForwardToConselhoTutelar={handleForwardConvocacaoToConselhoTutelar}
+          onToggleConvocacaoAssinaturaMaiorIdade={handleToggleConvocacaoAssinaturaMaiorIdade}
           onOpenDossierById={handleOpenDossierById}
         />
       )}
@@ -3337,6 +3352,7 @@ export default function App() {
           accessToken={session.accessToken}
           students={currentBundle.students}
           atrasos={currentBundle.atrasos}
+          atrasoThreshold={atrasoThreshold}
           userRole={userRole}
           permissions={permissions}
           onBatchRegisterAtrasos={handleBatchRegisterAtrasos}

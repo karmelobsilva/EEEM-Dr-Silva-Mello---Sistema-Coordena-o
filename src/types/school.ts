@@ -154,6 +154,7 @@ export interface SystemConfig {
   users: SystemUser[];
   years: string[];
   alertThreshold: number;
+  atrasoThreshold?: number;
   calendarEvents: CalendarEvent[];
   seduSyncedYears?: string[];
   espacosAlternativos?: SpaceResource[];
@@ -261,6 +262,7 @@ export interface AlertResetLog {
   data_atendimento?: string;
   resolvido?: boolean;
   ciclo_coberto_ate?: number;
+  coberto_grave_infracional_ids?: string[];
   convocacao_id?: string;
   reset_at: string;
 }

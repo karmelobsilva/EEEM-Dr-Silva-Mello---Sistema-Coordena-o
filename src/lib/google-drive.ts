@@ -607,6 +607,7 @@ export async function bootstrapDriveWorkspace(
     users: [],
     years: ['2025', '2026', '2027'],
     alertThreshold: 6,
+    atrasoThreshold: 3,
     calendarEvents: createDefaultCalendarEvents('2026', normalizedUserEmail),
     seduSyncedYears: ['2026'],
     espacosAlternativos: DEFAULT_SPACES,
@@ -744,6 +745,10 @@ export async function bootstrapDriveWorkspace(
         : ['2025', '2026', '2027'],
     alertThreshold:
       typeof loadedConfig.alertThreshold === 'number' ? loadedConfig.alertThreshold : 6,
+    atrasoThreshold:
+      typeof loadedConfig.atrasoThreshold === 'number' && loadedConfig.atrasoThreshold >= 1
+        ? Math.floor(loadedConfig.atrasoThreshold)
+        : 3,
     calendarEvents,
     seduSyncedYears: syncedYears,
     espacosAlternativos:

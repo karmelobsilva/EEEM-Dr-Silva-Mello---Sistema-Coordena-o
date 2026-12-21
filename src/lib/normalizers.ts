@@ -118,6 +118,66 @@ export function formatDateTimeBr(iso: string): string {
   });
 }
 
+/**
+ * Verifica se o estudante possui 18 anos completos ou mais na data local atual.
+ * Aceita formatos YYYY-MM-DD (ISO) ou DD/MM/YYYY. Retorna false se ausente/inválido.
+ */
+export function isStudentAdult(dataNascimento: string | undefined): boolean {
+  if (!dataNascimento) return false;
+  const raw = dataNascimento.trim();
+  if (!raw) return false;
+
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  const brMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else if (brMatch) {
+    day = Number(brMatch[1]);
+    month = Number(brMatch[2]);
+    year = Number(brMatch[3]);
+  } else {
+    return false;
+  }
+
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1900 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+
+  const birthDate = new Date(year, month - 1, day);
+  if (
+    birthDate.getFullYear() !== year ||
+    birthDate.getMonth() !== month - 1 ||
+    birthDate.getDate() !== day
+  ) {
+    return false;
+  }
+
+  const today = new Date();
+  let age = today.getFullYear() - year;
+  const monthDiff = today.getMonth() + 1 - month;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < day)) {
+    age -= 1;
+  }
+
+  return age >= 18;
+}
+
 export function sanitizeExternalUrl(url: string | undefined): string {
   if (!url) return '';
   const trimmed = url.trim();

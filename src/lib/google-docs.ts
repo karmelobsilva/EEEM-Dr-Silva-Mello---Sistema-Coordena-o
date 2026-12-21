@@ -833,15 +833,22 @@ export async function syncStudentGoogleDoc(params: {
   }
 
   // SEÇÃO 4: REGISTRO CRONOLÓGICO DE OCORRÊNCIAS (ESTRITAMENTE EM BLOCOS DE PARÁGRAFO — SEM TABELAS)
+  const disciplinaryOccurrences = studentOccurrences.filter(
+    (occ) => occ.classificacao !== 'RELATO'
+  );
+  const relatoOccurrences = studentOccurrences.filter(
+    (occ) => occ.classificacao === 'RELATO'
+  );
+
   pushSectionTitle(`${LEGACY_END_MARKER} (${anoLetivo})`);
-  if (studentOccurrences.length === 0) {
+  if (disciplinaryOccurrences.length === 0) {
     segments.push({
       text: 'Nenhuma ocorrência disciplinar registrada neste ano letivo.\n\n',
       fontSize: 10,
       color: mutedText,
     });
   } else {
-    studentOccurrences.forEach((occ, index) => {
+    disciplinaryOccurrences.forEach((occ, index) => {
       const num = index + 1;
       segments.push({
         text: `REGISTRO DE OCORRÊNCIA #${num} — ${formatDateBr(occ.data)} | CLASSIFICAÇÃO: ${occ.classificacao}\n`,
@@ -913,6 +920,71 @@ export async function syncStudentGoogleDoc(params: {
         text: '────────────────────────────────────────────────────────────────────────\n\n',
         fontSize: 9,
         color: amber,
+      });
+    });
+  }
+
+  // Seção fisicamente separada para registros de RELATO (sem numeração de ocorrência)
+  if (relatoOccurrences.length > 0) {
+    pushSectionTitle(`REGISTROS DE RELATOS E OBSERVAÇÕES (${anoLetivo})`);
+    relatoOccurrences.forEach((rel) => {
+      segments.push({
+        text: `RELATO / OBSERVAÇÃO — ${formatDateBr(rel.data)}\n`,
+        bold: true,
+        fontSize: 10.5,
+        color: { red: 0.11, green: 0.31, blue: 0.85 },
+      });
+      if (rel.artigo) {
+        segments.push({
+          text: 'Referência Regimental: ',
+          bold: true,
+          fontSize: 10,
+          color: darkText,
+        });
+        segments.push({
+          text: `${rel.artigo}${rel.inciso ? ` · Inciso ${rel.inciso}` : ''}\n`,
+          fontSize: 10,
+          color: darkText,
+        });
+      }
+      segments.push({
+        text: 'Descrição: ',
+        bold: true,
+        fontSize: 10,
+        color: darkText,
+      });
+      segments.push({
+        text: `${rel.relato || 'Sem descrição complementar.'}\n`,
+        fontSize: 10,
+        color: darkText,
+      });
+      segments.push({
+        text: 'Encaminhamento / Observação: ',
+        bold: true,
+        fontSize: 10,
+        color: darkText,
+      });
+      segments.push({
+        text: `${rel.medida_aplicada || '—'}\n`,
+        fontSize: 10,
+        color: darkText,
+      });
+      segments.push({
+        text: 'Responsável pelo Registro: ',
+        bold: true,
+        fontSize: 10,
+        color: darkText,
+      });
+      const cleanAuthor = rel.responsavel_registro.replace(/\s*\([^)]*@[^)]*\)\s*/g, '').trim();
+      segments.push({
+        text: `${cleanAuthor || 'Equipe Escolar'}\n`,
+        fontSize: 10,
+        color: darkText,
+      });
+      segments.push({
+        text: '────────────────────────────────────────────────────────────────────────\n\n',
+        fontSize: 9,
+        color: mutedText,
       });
     });
   }

@@ -301,7 +301,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
     );
   }, [shiftOccurrences, startDate, endDate]);
 
-  // Cálculo da Matriz Institucional (12 linhas x N turmas dinâmicas + Total do Turno)
+  // Cálculo da Matriz Institucional (11 linhas x N turmas dinâmicas + Total do Turno)
   const matrixRows: MatrixRow[] = useMemo(() => {
     const initSets = (): Record<string, Set<string>> => {
       const rec: Record<string, Set<string>> = {};
@@ -347,31 +347,31 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
     const row1 = initCounts();
     // 2. Responsáveis atendidos (concluídos no período)
     const row2 = initCounts();
-    // 3. Responsáveis agendados para o período selecionado
-    const row3 = initCounts();
-    // 4. Sem retorno do responsável
+    // 3. Sem retorno do responsável
+    const row3Ids = initSets();
+    // 4. Agendaram e não vieram / serão reagendados
     const row4Ids = initSets();
-    // 5. Agendaram e não vieram / serão reagendados
-    const row5Ids = initSets();
-    // 6. Alunos maiores de idade que assinaram por si
-    const row6Students = initSets();
-    // 7. Responsáveis atendidos mais de uma vez (por estudante)
+    // 5. Alunos maiores de idade que assinaram por si
+    const row5Students = initSets();
+    // 6. Responsáveis atendidos mais de uma vez (por estudante)
     const concludedPerStudentByTurma = new Map<string, Map<string, number>>();
-    // 8. Pedagógico: pais comunicados no período
+    // 7. Estudantes em acompanhamento pedagógico com responsáveis comunicados/convocados
+    const row7Students = initSets();
+    // 8. Transferidos ou remanejados
     const row8Students = initSets();
-    // 9. Transferidos ou remanejados
+    // 9. Alunos de suspensão
     const row9Students = initSets();
-    // 10. Alunos de suspensão
+    // 10. Reunião com a Patrulha Escolar
     const row10Students = initSets();
-    // 11. Reunião com a Patrulha Escolar
+    // 11. Encaminhados ao Conselho Tutelar
     const row11Students = initSets();
-    // 12. Encaminhados ao Conselho Tutelar
-    const row12Students = initSets();
 
     for (const c of shiftConvocacoes) {
-      const turmaKey = c.turma?.trim() || studentById.get(c.student_id)?.turma?.trim();
+      const student = studentById.get(c.student_id);
+      const turmaKey = c.turma?.trim() || student?.turma?.trim();
 
-      if (isDateInRange(c.dataConvocacao, startDate, endDate)) {
+      const hasConvocationInPeriod = isDateInRange(c.dataConvocacao, startDate, endDate);
+      if (hasConvocationInPeriod) {
         addCount(row1, turmaKey);
       }
 
@@ -380,7 +380,10 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
         c.dataAtendimento ||
         (c.status === 'CONCLUIDA' ? c.updated_at?.slice(0, 10) : undefined);
 
-      if (c.status === 'CONCLUIDA' && isDateInRange(concludedRefDate, startDate, endDate)) {
+      const concludedInPeriod =
+        c.status === 'CONCLUIDA' && isDateInRange(concludedRefDate, startDate, endDate);
+
+      if (concludedInPeriod) {
         addCount(row2, turmaKey);
         if (turmaKey && dynamicTurmas.includes(turmaKey)) {
           const perTurma =
@@ -388,10 +391,6 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
           perTurma.set(c.student_id, (perTurma.get(c.student_id) || 0) + 1);
           concludedPerStudentByTurma.set(turmaKey, perTurma);
         }
-      }
-
-      if (isDateInRange(c.dataAtendimento, startDate, endDate)) {
-        addCount(row3, turmaKey);
       }
 
       const semRetornoByStatus =
@@ -403,7 +402,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
           isDateInRange(h.registradoEm || h.dataAtendimento, startDate, endDate)
       );
       if (semRetornoByStatus || semRetornoByAttempt) {
-        addSet(row4Ids, turmaKey, c.id);
+        addSet(row3Ids, turmaKey, c.id);
       }
 
       const naoCompareceuByStatus =
@@ -415,7 +414,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
           isDateInRange(h.dataAtendimento || h.registradoEm, startDate, endDate)
       );
       if (naoCompareceuByStatus || naoCompareceuByAttempt) {
-        addSet(row5Ids, turmaKey, c.id);
+        addSet(row4Ids, turmaKey, c.id);
       }
 
       if (
@@ -426,60 +425,71 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
           endDate
         )
       ) {
-        addSet(row6Students, turmaKey, c.student_id);
+        addSet(row5Students, turmaKey, c.student_id);
+      }
+
+      // Cruzamento automático: estudantes em acompanhamento PEDAGÓGICO com convocação/atendimento no período
+      if (
+        student?.acompanhamentos?.includes('PEDAGÓGICO') &&
+        (hasConvocationInPeriod ||
+          concludedInPeriod ||
+          isDateInRange(c.dataAtendimento, startDate, endDate))
+      ) {
+        addSet(row7Students, turmaKey, c.student_id);
       }
 
       if (
         c.status === 'ENCAMINHADA_CONSELHO_TUTELAR' &&
         isDateInRange(c.encaminhadoConselhoTutelarAt || c.updated_at, startDate, endDate)
       ) {
-        addSet(row12Students, turmaKey, c.student_id);
+        addSet(row11Students, turmaKey, c.student_id);
       }
     }
 
-    // 7. Atendidos mais de uma vez
-    const row7 = initCounts();
+    // 6. Atendidos mais de uma vez
+    const row6 = initCounts();
     for (const [turmaKey, mapStudents] of concludedPerStudentByTurma.entries()) {
       let multi = 0;
       for (const count of mapStudents.values()) {
         if (count >= 2) multi += 1;
       }
-      row7[turmaKey] = multi;
+      row6[turmaKey] = multi;
     }
 
-    // Ocorrências no período (itens 6 e 10)
+    // Ocorrências no período (itens 5 e 9)
     for (const occ of filteredOccurrences) {
       if (occ.assinado_proprio_estudante) {
-        addSet(row6Students, occ.turma, occ.student_id);
+        addSet(row5Students, occ.turma, occ.student_id);
       }
       const suspDias =
         typeof occ.suspensao_dias === 'number' && occ.suspensao_dias > 0
           ? occ.suspensao_dias
           : classifySuspensionDays(occ);
       if (suspDias && suspDias > 0) {
-        addSet(row10Students, occ.turma, occ.student_id);
+        addSet(row9Students, occ.turma, occ.student_id);
       }
     }
 
-    // Estudantes (itens 8, 9 externo legado e 11)
+    // Estudantes (itens 7 via comunicação manual complementar, 8 externo legado e 10)
     for (const st of shiftStudents) {
       if (
+        st.acompanhamentos?.includes('PEDAGÓGICO') &&
         st.pedagogico_pais_comunicados &&
         isDateInRange(st.pedagogico_comunicado_data, startDate, endDate)
       ) {
-        addSet(row8Students, st.turma, st.student_id);
+        addSet(row7Students, st.turma, st.student_id);
       }
 
       if (
         st.status === 'Transferido' &&
         isDateInRange(st.data_transferencia, startDate, endDate)
       ) {
-        addSet(row9Students, st.turma, st.student_id);
+        addSet(row8Students, st.turma, st.student_id);
       }
 
       for (const reg of st.patrulha_escolar_registros || []) {
         if (isDateInRange(reg.data, startDate, endDate)) {
-          addSet(row11Students, st.turma, st.student_id);
+          addSet(row10Students, st.turma, st.student_id);
         }
       }
     }
@@ -488,20 +498,20 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
     for (const st of allLoadedStudents) {
       for (const tr of st.transfer_history || []) {
         if (tr.origemTurno === filterTurno && isDateInRange(tr.data, startDate, endDate)) {
-          addSet(row9Students, tr.origemTurma, `${st.student_id}_${tr.data}_${tr.tipo}`);
+          addSet(row8Students, tr.origemTurma, `${st.student_id}_${tr.data}_${tr.tipo}`);
         }
       }
     }
 
-    // Logs de alerta (itens 11 e 12)
+    // Logs de alerta (itens 10 e 11)
     for (const log of shiftAuditLogs) {
       const refDate = log.data_atendimento || log.reset_at?.slice(0, 10);
       if (!isDateInRange(refDate, startDate, endDate)) continue;
       if (isPatrulhaEscolarLog(log)) {
-        addSet(row11Students, log.turma, log.student_id);
+        addSet(row10Students, log.turma, log.student_id);
       }
       if (isConselhoTutelarLog(log)) {
-        addSet(row12Students, log.turma, log.student_id);
+        addSet(row11Students, log.turma, log.student_id);
       }
     }
 
@@ -519,66 +529,61 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
         ...finalizeCounts(row2),
       },
       {
-        id: 'agendados',
-        label: `Nº de responsáveis agendados para ${periodLabel}`,
-        hint: 'Com data marcada dentro do período filtrado',
-        ...finalizeCounts(row3),
-      },
-      {
         id: 'sem_retorno',
         label: 'Nº de responsáveis que não conseguimos retorno',
-        hint: 'Status "Sem Retorno do Responsável" em Convocações',
-        ...finalizeSets(row4Ids),
+        hint: 'Status "Sem Retorno" em Convocações',
+        ...finalizeSets(row3Ids),
       },
       {
         id: 'nao_vieram',
         label: 'Nº de responsáveis que agendaram e não vieram e serão reagendados',
         hint: 'Registros marcados como "Não Compareceu"',
-        ...finalizeSets(row5Ids),
+        ...finalizeSets(row4Ids),
       },
       {
         id: 'maiores_assinaram',
         label:
           'Alunos maiores de idade que assinaram por si os termos de ocorrência pelo não comparecimento do responsável',
-        hint: 'Alunos únicos com termo assinado pelo próprio estudante',
-        ...finalizeSets(row6Students),
+        hint: 'Estudantes 18+ com assinatura registrada em Convocação ou Ocorrência',
+        ...finalizeSets(row5Students),
       },
       {
         id: 'atendidos_mais_uma_vez',
         label:
           'Dentre os responsáveis atendidos, número daqueles que foram atendidos mais de uma vez',
         hint: 'Estudantes com 2 ou mais atendimentos concluídos no período',
-        ...finalizeCounts(row7),
+        ...finalizeCounts(row6),
       },
       {
         id: 'pedagogico_comunicados',
-        label: 'Alunos que constam na lista do pedagógico que pais foram comunicados',
-        hint: 'Marcados na Ficha Individual com data no período',
-        ...finalizeSets(row8Students),
+        label:
+          'Estudantes em acompanhamento pedagógico com responsáveis comunicados/convocados',
+        hint: 'Cruzamento automático: tag PEDAGÓGICO + convocação/comunicação no período',
+        ...finalizeSets(row7Students),
       },
       {
         id: 'transferidos_remanejados',
         label: 'Alunos transferidos ou remanejados',
         hint: 'Transferências internas e externas registradas',
-        ...finalizeSets(row9Students),
+        ...finalizeSets(row8Students),
       },
       {
         id: 'suspensao',
         label: 'Alunos de suspensão',
         hint: 'Estudantes com ocorrência de suspensão no período',
-        ...finalizeSets(row10Students),
+        ...finalizeSets(row9Students),
       },
       {
         id: 'patrulha_escolar',
         label: 'Alunos que tiveram em reunião com a Patrulha Escolar',
         hint: 'Via Ficha Individual ou Central de Alertas',
-        ...finalizeSets(row11Students),
+        ...finalizeSets(row10Students),
       },
       {
         id: 'conselho_tutelar',
         label: 'Alunos encaminhados ao Conselho Tutelar',
         hint: 'Via Central de Alertas ou Convocações',
-        ...finalizeSets(row12Students),
+        ...finalizeSets(row11Students),
       },
     ];
   }, [
@@ -592,7 +597,6 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
     filterTurno,
     startDate,
     endDate,
-    periodLabel,
   ]);
 
   // Alertas ativos e KPIs resumidos (mantendo separação entre Suspensões de 2 e 5 dias)
@@ -624,7 +628,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
         shiftAuditLogs,
         alertThreshold
       );
-      if (metrics.effectiveCount >= alertThreshold) alertas += 1;
+      if (metrics.hasActiveAlert) alertas += 1;
     }
 
     const conselhoRow = matrixRows.find((r) => r.id === 'conselho_tutelar');
@@ -900,7 +904,7 @@ export const StatisticsModule: React.FC<StatisticsModuleProps> = ({
         </div>
       </section>
 
-      {/* TABELA MATRIZ DINÂMICA (12 Indicadores Institucionais x Turmas Reais) */}
+      {/* TABELA MATRIZ DINÂMICA (11 Indicadores Institucionais x Turmas Reais) */}
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3">
           <div className="flex items-center gap-2">

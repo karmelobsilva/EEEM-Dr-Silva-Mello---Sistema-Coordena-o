@@ -32,10 +32,11 @@ import {
   filterRegimentoByClassificacao,
   REGIMENTO_SEDU_ES,
 } from '../data/regimento-sedu';
-import { classifySuspensionDays } from '../lib/alerts';
+import { classifySuspensionDays, getCyclicAlertMetrics } from '../lib/alerts';
 import {
   formatDateBr,
   formatDateTimeBr,
+  isStudentAdult,
   sanitizeExternalUrl,
 } from '../lib/normalizers';
 import { SeverityTag } from './ui/SeverityTag';
@@ -244,9 +245,14 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   }, [historyDraft, student, onSaveHistoryAnoAnterior]);
 
   const editRegimentoOptions = useMemo(() => {
-    const filtered = filterRegimentoByClassificacao(editClassificacao);
-    return filtered.length > 0 ? filtered : REGIMENTO_SEDU_ES;
-  }, [editClassificacao]);
+    const filtered = filterRegimentoByClassificacao(editClassificacao).filter(
+      (item) => item.id !== 'art219-I' || (editingOcc && editingOcc.artigo === item.artigo && editingOcc.inciso === item.inciso)
+    );
+    if (filtered.length > 0) return filtered;
+    return REGIMENTO_SEDU_ES.filter(
+      (item) => item.id !== 'art219-I' || (editingOcc && editingOcc.artigo === item.artigo && editingOcc.inciso === item.inciso)
+    );
+  }, [editClassificacao, editingOcc]);
 
   const selectedEditRegItem = useMemo(
     () =>
@@ -424,7 +430,13 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
   const transferDateBr = student.data_transferencia
     ? formatDateBr(student.data_transferencia)
     : '';
-  const isAlert = !isTransferred && effectiveCount >= alertThreshold;
+  const alertMetrics = getCyclicAlertMetrics(
+    student.student_id,
+    occurrences,
+    auditLogs,
+    alertThreshold
+  );
+  const isAlert = !isTransferred && alertMetrics.hasActiveAlert;
 
   return (
     <div
@@ -798,31 +810,32 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                         </p>
                       )}
 
-                      {onToggleConvocacaoAssinaturaMaiorIdade && (
-                        <label className="flex items-start gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px] text-[#0F172A] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            disabled={togglingMaiorIdadeConvId === conv.id}
-                            checked={Boolean(conv.assinado_proprio_estudante)}
-                            onChange={async (e) => {
-                              const nextVal = e.target.checked;
-                              setTogglingMaiorIdadeConvId(conv.id);
-                              try {
-                                await onToggleConvocacaoAssinaturaMaiorIdade(conv, nextVal);
-                              } finally {
-                                setTogglingMaiorIdadeConvId(null);
-                              }
-                            }}
-                            className="mt-0.5 h-3.5 w-3.5 accent-[#1C2F57] shrink-0"
-                          />
-                          <span>
-                            <strong className="text-[#1C2F57]">
-                              Assinado pelo próprio estudante (maior de idade)
-                            </strong>{' '}
-                            devido ao não comparecimento do responsável.
-                          </span>
-                        </label>
-                      )}
+                      {onToggleConvocacaoAssinaturaMaiorIdade &&
+                        isStudentAdult(student.data_nascimento) && (
+                          <label className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-[11px] text-[#0F172A] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={togglingMaiorIdadeConvId === conv.id}
+                              checked={Boolean(conv.assinado_proprio_estudante)}
+                              onChange={async (e) => {
+                                const nextVal = e.target.checked;
+                                setTogglingMaiorIdadeConvId(conv.id);
+                                try {
+                                  await onToggleConvocacaoAssinaturaMaiorIdade(conv, nextVal);
+                                } finally {
+                                  setTogglingMaiorIdadeConvId(null);
+                                }
+                              }}
+                              className="mt-0.5 h-3.5 w-3.5 accent-[#1C2F57] shrink-0"
+                            />
+                            <span>
+                              <strong className="text-[#1C2F57]">
+                                O próprio estudante (maior de 18 anos) assinou os termos
+                              </strong>{' '}
+                              devido ao não comparecimento do responsável.
+                            </span>
+                          </label>
+                        )}
 
                       {conv.termoCienciaAdicionadoAt && (
                         <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
@@ -1351,7 +1364,9 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                     onChange={(e) => {
                       const next = e.target.value as ClassificacaoOcorrencia;
                       setEditClassificacao(next);
-                      const list = filterRegimentoByClassificacao(next);
+                      const list = filterRegimentoByClassificacao(next).filter(
+                        (item) => item.id !== 'art219-I'
+                      );
                       if (list[0]) setEditRegId(list[0].id);
                     }}
                     className="mt-1 w-full rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs text-[#0F172A]"
@@ -1442,20 +1457,22 @@ export const StudentDossierModal: React.FC<StudentDossierModalProps> = ({
                 />
               </div>
 
-              <label className="flex items-start gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editAssinadoMaiorIdade}
-                  onChange={(e) => setEditAssinadoMaiorIdade(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 accent-[#1C2F57] shrink-0"
-                />
-                <span>
-                  <strong className="text-[#1C2F57]">
-                    Assinado pelo próprio estudante (maior de idade)
-                  </strong>{' '}
-                  devido ao não comparecimento do responsável.
-                </span>
-              </label>
+              {isStudentAdult(student.data_nascimento) && (
+                <label className="flex items-start gap-2.5 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs text-[#0F172A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editAssinadoMaiorIdade}
+                    onChange={(e) => setEditAssinadoMaiorIdade(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#1C2F57] shrink-0"
+                  />
+                  <span>
+                    <strong className="text-[#1C2F57]">
+                      O próprio estudante (maior de 18 anos) assinou os termos
+                    </strong>{' '}
+                    devido ao não comparecimento do responsável.
+                  </span>
+                </label>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
                 <button
